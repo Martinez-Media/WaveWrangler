@@ -87,6 +87,42 @@ struct PendingAudioImportTests {
         }
     }
 
+    @Test func anExistingReferenceInAnUnloadedEpisodeIsReportedBeforeContentAccess() async throws {
+        let f = try Fixture()
+        let existing = try await f.add(episode: 1)
+        let complete = f.model
+        f.model.episodes.remove(at: 1)
+        f.engine.activeSourceIDs = { [weak f] in
+            f.map { Set($0.model.episodes.flatMap(\.sources).map(\.id)).union([existing]) }
+        }
+        let scan = try await f.scan()
+        let candidate = try #require(scan.scan.candidates.first)
+        #expect(scan.choices[candidate.id] == .newSource)
+        let captures = f.captures.urls.count
+        #expect(try await f.engine.unloadedAudioMatches(for: scan.scan.token) == [existing])
+        #expect(f.captures.urls.count == captures)
+        do {
+            _ = try await f.engine.preparePendingAudioImport(candidate: candidate.id, fromScan: scan.scan.token)
+            Issue.record("An existing source must not be added as a new original")
+        } catch SourceEngineError.failed(let reason) {
+            #expect(reason.contains("already references"))
+            #expect(reason.contains("synthetic.wav"))
+        }
+        await f.engine.discardScan(scan.scan.token)
+        f.model = complete
+        let reopened = try await f.scan()
+        let reopenedID = try #require(reopened.scan.candidates.first?.id)
+        #expect(reopened.choices[reopenedID] == .copy(source: existing, episode: complete.episodes[1].id, title: "Second"))
+        let location = try await f.engine.showAudioLibraryLocation(for: existing)
+        #expect(location.standardizedFileURL == f.file.standardizedFileURL)
+        try f.engine.requireReviewedLibrarySource(existing, fromScan: reopened.scan.token)
+        #expect(throws: SourceEngineError.self) {
+            try f.engine.requireReviewedLibrarySource(SourceID(), fromScan: reopened.scan.token)
+        }
+        #expect(f.captures.urls.count == captures)
+        await f.close()
+    }
+
     @Test func newReuseCopyAndDestinationPreferenceNeverDuplicateAnEpisodeAsset() async throws {
         let f = try Fixture()
         let bytes = try Data(contentsOf: f.file)
@@ -319,7 +355,7 @@ struct PendingAudioImportTests {
         await f.close()
     }
 
-    @Test func persistentIdentitySurvivesMountFieldsButNeverContentChanges() async throws {
+    @Test func supplementalReuseIgnoresRecordedCreationDateAndMountChangesButRejectsLiveChanges() async throws {
         let f = try Fixture()
         let id = try await f.add()
         let key = DeviceAccessKey(showID: f.model.show.id, sourceID: id)
@@ -328,8 +364,10 @@ struct PendingAudioImportTests {
         var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(raw)) as? [String: Any])
         object["device"] = raw.device + 1
         object["fileSystemID0"] = (raw.fileSystemID0 ?? 0) + 1
+        object["birthSeconds"] = raw.birthSeconds + 86_400
         record.recordedIdentity?.rawWitness = try JSONDecoder().decode(RawSourceIdentity.self,
             from: JSONSerialization.data(withJSONObject: object))
+        record.recordedIdentity?.fingerprint.creationDate = .known(Date(timeIntervalSince1970: TimeInterval(raw.birthSeconds + 86_400)))
         await f.store.save(record)
         let scan = try await f.scan()
         let token = try await f.engine.preparePendingAudioImport(

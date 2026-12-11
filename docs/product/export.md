@@ -18,8 +18,10 @@ Automatic boundaries follow the available production content. If you want
 room for an outro or effect decay, review the end explicitly and audition it.
 
 **Speaker In/Out** is a separate pair of boundaries for spoken material.
-**Restrict spoken tracks to Speaker In/Out** optionally silences dialogue outside
-them while supplemental music can continue. **Edit Boundary Times** labels the
+Setting either marker in **Boundaries** enables **Restrict spoken tracks to
+Speaker In/Out** in Mix playback and export. The toolbar's **Boundaries** menu
+shows when restriction is on and lets you turn it off. Supplemental music can
+continue outside the speaker range. **Edit Boundary Times** labels the
 distinction: episode times use Timeline Time; speaker times use original aligned
 time. Blank means Automatic.
 

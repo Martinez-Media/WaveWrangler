@@ -199,6 +199,7 @@ final class AudioClipEditorModel {
             }
             let old = candidate.cleanup?.workingRange
             let changed = speakerIn != old?.tracksIn || speakerOut != old?.tracksOut
+            var range = range
             if changed {
                 guard let revision = candidate.alignment?.acceptedRevision else {
                     throw EpisodeProductionError.staleSpeakerRange
@@ -208,6 +209,7 @@ final class AudioClipEditorModel {
                 guard working.isValid else { throw EpisodeProductionError.invalidSpeakerRange }
                 cleanup.workingRange = speakerIn == nil && speakerOut == nil ? nil : working
                 candidate.cleanup = cleanup
+                range.restrictSpeech = cleanup.workingRange != nil
             }
             candidate.productionRange = range
             _ = try EpisodeProductionProjection(episode: candidate, composition: composition)

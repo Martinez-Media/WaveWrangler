@@ -63,6 +63,15 @@ public struct FileSystemFingerprint: Sendable, Codable, Equatable, Hashable {
     /// known difference is reported; a field unknown on either side is reported as unknown. Exact match
     /// requires every field known and equal.
     public func compare(to candidate: FileSystemFingerprint) -> IdentityComparison {
+        compare(to: candidate, ignoringCreationDate: false)
+    }
+
+    /// Creation time is advisory for supplemental audio, not evidence that the audio changed.
+    public func compareSupplementalAudio(to candidate: FileSystemFingerprint) -> IdentityComparison {
+        compare(to: candidate, ignoringCreationDate: true)
+    }
+
+    private func compare(to candidate: FileSystemFingerprint, ignoringCreationDate: Bool) -> IdentityComparison {
         var differing: [FingerprintField] = []
         var unknown: [FingerprintField] = []
         func check<T>(_ field: FingerprintField, _ lhs: Knowledge<T>, _ rhs: Knowledge<T>, equal: (T, T) -> Bool) {
@@ -79,7 +88,7 @@ public struct FileSystemFingerprint: Sendable, Codable, Equatable, Hashable {
             abs(a.timeIntervalSince(b)) <= Self.timestampTolerance
         }
         check(.fileSize, fileSize, candidate.fileSize)
-        check(.creationDate, creationDate, candidate.creationDate, equal: sameInstant)
+        if !ignoringCreationDate { check(.creationDate, creationDate, candidate.creationDate, equal: sameInstant) }
         check(.contentModificationDate, contentModificationDate, candidate.contentModificationDate, equal: sameInstant)
         check(.fileIdentifier, fileIdentifier, candidate.fileIdentifier)
         check(.volumeUUID, volumeUUID, candidate.volumeUUID)
@@ -88,6 +97,7 @@ public struct FileSystemFingerprint: Sendable, Codable, Equatable, Hashable {
         if !unknown.isEmpty { return .unknown(unknown.sorted()) }
         return .matches
     }
+
 }
 
 /// Evidence that would need content access. Always `unknown` in M1 (no hashing, header reads, previews
@@ -160,13 +170,17 @@ public struct RawSourceIdentity: Sendable, Codable, Equatable {
     }
 
     /// Persistent continuity across remounts, never a substitute for a complete live read witness.
-    package func matchesPersistentOriginal(_ other: RawSourceIdentity) -> Bool {
+    package func matchesPersistentOriginal(_ other: RawSourceIdentity, ignoringCreationDate: Bool = false) -> Bool {
         isUsable && other.isUsable && version == other.version && volumeUUID == other.volumeUUID
             && inode == other.inode && sizeBytes == other.sizeBytes && mode == other.mode
-            && dataless == other.dataless && birthSeconds == other.birthSeconds
-            && birthNanoseconds == other.birthNanoseconds
+            && dataless == other.dataless
+            && (ignoringCreationDate || (birthSeconds == other.birthSeconds && birthNanoseconds == other.birthNanoseconds))
             && modificationSeconds == other.modificationSeconds
             && modificationNanoseconds == other.modificationNanoseconds
+    }
+
+    public func matchesSupplementalOriginal(_ other: RawSourceIdentity) -> Bool {
+        matchesPersistentOriginal(other, ignoringCreationDate: true)
     }
 
     /// Mechanical descriptor evidence only. This does not authorize a decode.

@@ -506,8 +506,20 @@ public final class WWSourcesSetupEngine: SourceSetupEngine {
             }
             let evaluator = RelinkEvaluator(context: context)
             let proposal = evaluator.evaluate(candidate: url, for: record.key, record: record, otherRecords: others)
-            guard proposal.comparison.isExactMatch, proposal.alreadyLinkedTo == nil else {
-                throw SourceEngineError.failed(reason: "The chosen audio changed or is already referenced. Choose the original again.")
+            if let linked = proposal.alreadyLinkedTo {
+                let path = others.first(where: { $0.sourceID == linked })?.lastKnownPath
+                let name = path.map { URL(filePath: $0).lastPathComponent } ?? item.sourceRecord.displayNameHint
+                throw SourceEngineError.failed(reason: "This show already references “\(name)”. Open the episode containing that source, then choose the file again to review reuse. Recording sources cannot be reused as Audio Clips.")
+            }
+            switch proposal.comparison {
+            case .matches:
+                break
+            case let .differs(fields, _):
+                let details = fields.map(WWSourcesStatusMapping.fieldName).joined(separator: ", ")
+                throw SourceEngineError.failed(reason: "The selected file's details changed after review (\(details)). Review the original again.")
+            case let .unknown(fields):
+                let details = fields.map(WWSourcesStatusMapping.fieldName).joined(separator: ", ")
+                throw SourceEngineError.failed(reason: "WaveWrangler could not verify the selected file's details (\(details)). Confirm the original is kept on this Mac, then choose it again.")
             }
             let confirmed = try await evaluator.applyConfirmed(
                 proposal, to: record, captureRawIdentity: captureRawIdentity)

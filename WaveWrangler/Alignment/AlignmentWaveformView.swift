@@ -125,7 +125,7 @@ struct AlignmentWaveformView: View {
                             Text("Add Audio creates independent timeline clips. Import recordings to organize recorder groups and speakers.")
                                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             HStack {
-                                Button("Add Audio…") { model.addAudio(in: workspaceState) }
+                                Button("Add Audio Clip…") { model.addAudio(in: workspaceState) }
                                     .accessibilityIdentifier("ww.show.empty.addAudio")
                                 Button("Add recordings…") { workspaceState.recordingsPresented = true }
                                     .accessibilityIdentifier("ww.show.empty.addRecordings")

@@ -58,6 +58,26 @@ struct PendingAudioState {
 }
 
 extension WWSourcesSetupEngine {
+    public func showAudioLibraryLocation(for source: SourceID) async throws -> URL {
+        guard isRunning, activeSourceIDs?()?.contains(source) == true,
+              let record = try await store.record(for: .init(showID: showID, sourceID: source)),
+              isRunning, activeSourceIDs?()?.contains(source) == true,
+              let bookmark = record.bookmark,
+              case let .resolved(url, false) = context.io.resolveBookmark(bookmark) else {
+            throw audioRefusal("This audio needs access repair in Recordings & Speakers before it can be reused.")
+        }
+        return url
+    }
+
+    public func requireReviewedLibrarySource(_ source: SourceID, fromScan scan: UUID) throws {
+        let session = try audioSession(scan)
+        guard canonicalSource(source, in: session.snapshot)?.source.purpose == .supplementalAudio,
+              session.matches.count == 1,
+              session.matches.values.first?.contains(where: { $0.record.sourceID == source }) == true else {
+            throw audioRefusal("The selected library item no longer matches the original. Review its access in Recordings & Speakers.")
+        }
+    }
+
     public func scanForAudioImport(
         _ urls: [URL], in destination: EpisodeID,
         currentModel: @escaping @MainActor () throws -> ShowDocumentModel
@@ -125,6 +145,20 @@ extension WWSourcesSetupEngine {
         audioScans[scan.token] = .init(snapshot: snapshot, destination: destination,
             currentModel: currentModel, matches: matches, choices: choices)
         return .init(scan: scan, choices: choices)
+    }
+
+    /// Metadata-only lookup of exact file objects referenced outside the resident model.
+    public func unloadedAudioMatches(for scan: UUID) async throws -> Set<SourceID> {
+        let session = try audioSession(scan)
+        guard let plan = plans[scan], let active = activeSourceIDs?() else { return [] }
+        let missing = active.subtracting(session.snapshot.episodes.flatMap(\.sources).map(\.id))
+        guard !missing.isEmpty else { return [] }
+        let records = try await store.records(in: showID).filter { missing.contains($0.sourceID) }
+        _ = try audioSession(scan)
+        guard activeSourceIDs?() == active else {
+            throw audioRefusal("The show’s source roster changed during review. Choose the files again.")
+        }
+        return Set(plan.items.flatMap { physicalMatches($0, records: records).map(\.sourceID) })
     }
 
     public func preparePendingAudioImport(candidate: UUID, fromScan scan: UUID) async throws -> PendingAudioImport {
@@ -327,7 +361,7 @@ extension WWSourcesSetupEngine {
             let proposal = RelinkEvaluator(context: context).evaluate(candidate: dropped, for: item.accessRecord.key,
                 record: item.accessRecord, otherRecords: all.filter { activeIDs.contains($0.sourceID) })
             let evaluation = SourceAvailabilityEvaluator(context: context).evaluate(
-                key: origin.record.key, record: origin.record, setting: .off)
+                key: origin.record.key, record: origin.record, setting: .off, supplementalAudio: true)
             return (proposal, evaluation, Self.isLocalAudioOriginal(dropped, context: context)
                     && Self.isLocalAudioOriginal(url, context: context))
         }.value
@@ -338,15 +372,15 @@ extension WWSourcesSetupEngine {
             throw audioRefusal("The selected original changed, is a symlink, remote, unavailable, or no longer matches the reviewed asset.")
         }
         guard evaluation.refreshedRecord == nil, evaluation.resolvedURL == url,
-              evaluation.observation.access == .granted, evaluation.observation.location == .present,
+              evaluation.observation.access == .granted,
               evaluation.observation.identity == .matchesRecorded, evaluation.observation.residency == .local else {
             throw audioRefusal("The saved original needs explicit repair in Recordings & Speakers. No permission was changed.")
         }
         try await validateAudioOriginSnapshot(origin, scan: scan, publication: publication)
-        let live = try await captureRawIdentity(url, baseline.fingerprint)
+        let live = try await captureRawIdentity(url, fingerprint)
         _ = try audioSession(scan, publication: publication)
-        guard recorded.matchesPersistentOriginal(live) else {
-            throw audioRefusal("The admitted original no longer matches the verified audio asset.")
+        guard recorded.matchesSupplementalOriginal(live) else {
+            throw audioRefusal("The audio file changed. Relink it in its original episode before reusing it.")
         }
         try await validateAudioCohort(item, expected: expected, scan: scan, publication: publication)
         try await validateAudioOriginSnapshot(origin, scan: scan, publication: publication)

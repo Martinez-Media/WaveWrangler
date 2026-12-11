@@ -7,11 +7,22 @@ them into speaker Primaries or changing the originals.
 
 ## Add and place audio
 
-Choose **Add > Add Audio**, or drop local audio files onto the timeline canvas.
+Choose **Add > Add Audio Clip**, or drop local audio files onto the timeline canvas.
 In a narrow window, **Add** is inside the control bar's **More** menu.
 Review the destination **Audio Track**, **Program start (seconds)**, included
 files, and order. Multiple files can be sequential or overlaid at the same
 position. Import explicitly authorizes local read-only audio use.
+
+Choose **Add > From Show Audio Library** to browse supplemental audio already
+used in the show, including in closed episodes. The review lets you place a new
+clip with independent trims and fades without copying the original file.
+Choosing the same original through **Add Audio Clip** also offers reuse.
+Changing only a file's creation date does not block audio-clip reuse. If the
+file's contents or format may have changed, review and relink it before reuse.
+Use **Add > Add Speaker Recording** for dialogue that needs a speaker assignment.
+A recording source cannot be reused as an Audio Clip. If file
+details cannot be verified, confirm the original is kept on this Mac before
+retrying; WaveWrangler does not download it.
 
 **Ordinary placement never inserts time.** Sequential means the new clips play
 one after another, not that existing dialogue is pushed aside.
@@ -48,13 +59,16 @@ transcript source timing, or recording bytes. Each Apply is undoable.
 
 Select a clip, place the playhead inside its audible trimmed interval, and
 choose **Fade In** or **Fade Out** in the inspector. Set the duration or program
-end and desired level. A fade begins from the evaluated level at its start.
+end and choose both endpoint levels. A fade adds two points and no extra point
+immediately before the start. On a clip with no automation, the start level
+holds before the fade and the end level holds afterward. For an existing
+envelope, **Use Current Level as Start** matches the level at the playhead.
 
 Levels are linear amplitude: `1` is full level, `0.25` is one-quarter amplitude,
 and **Silence** is exact zero. Repeat fades for a full-to-low-to-zero ending or
 a rise, hold, and fade-out.
 
-If a fade would replace existing points or change later automation, review and
+If a fade would replace existing points or change connecting automation, review and
 explicitly approve that replacement. **Edit Fade Point** offers exact local
 frame/fraction and level editing or point removal.
 

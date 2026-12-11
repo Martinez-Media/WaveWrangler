@@ -3531,12 +3531,16 @@ final class EpisodeAlignmentModel {
         return segments.reduce(0) { $0 + $1.displayed.count } == Int(hi - lo)
     }
 
-    func addAudio(in state: ShowWindowState) {
+    func addAudio(in state: ShowWindowState, librarySource: SourceID? = nil) {
         guard let position = presentationTimeline.programTime(forDisplayTime: waveformPlayheadSeconds) else {
             lastError = "Choose a production position outside the expanded removed interval before adding audio."
             return
         }
-        audioEditor.importer.chooseAudio(in: state, programSeconds: position)
+        if let librarySource {
+            audioEditor.importer.scanLibrarySource(librarySource, in: state, programSeconds: position)
+        } else {
+            audioEditor.importer.chooseAudio(in: state, programSeconds: position)
+        }
     }
 
     private func alignedTime(atSourceSeconds sourceSeconds: Double) -> Double? {

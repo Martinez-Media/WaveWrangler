@@ -8,6 +8,20 @@ import WWCore
 import WWDerived
 import WWEpisodeSetup
 
+struct ShowAudioLibraryItem: Identifiable, Sendable {
+    let id: SourceID
+    let name: String
+    let episodeTitle: String
+
+    static func items(in episode: Episode) -> [Self] {
+        let assets = Set((episode.audioArrangement?.assets ?? []).filter(\.isValid).map(\.source))
+        return episode.supplementalAudioSources.compactMap { source in
+            guard assets.contains(source.id) else { return nil }
+            return Self(id: source.id, name: source.displayNameHint, episodeTitle: episode.title)
+        }
+    }
+}
+
 struct AudioImportReview: Identifiable {
     let id = UUID()
     let scan: ImportScan
@@ -43,9 +57,12 @@ final class StagedAudioImportCoordinator {
     private var expectedGeneration: UInt64?
     private var engine: WWSourcesSetupEngine?
     private var scanToken: UUID?
+    private var importPins: Set<EpisodeID> = []
     private var operation = UUID()
     @ObservationIgnored private var task: Task<Void, Never>?
     var review: AudioImportReview?
+    var audioLibraryPresented = false
+    var audioLibrarySelection: SourceID?
     private(set) var processing: TrackProcessingOperation?
     private(set) var error: String?
     private(set) var importedWaveforms: [SourceID: AudioAssetWaveform] = [:]
@@ -118,8 +135,16 @@ final class StagedAudioImportCoordinator {
         beginScan(in: state, destination: destination, layout: layout) { urls }
     }
 
+    func scanLibrarySource(_ source: SourceID, in state: ShowWindowState, programSeconds: Double) {
+        do {
+            beginScan(in: state, destination: .init(frame: try AudioClipEditorModel.programFrame(programSeconds),
+                track: .defaultTrack), layout: .overlay, librarySource: source) { [] }
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func beginScan(in state: ShowWindowState, destination: AudioImportDestination,
                            layout: AudioImportLayout,
+                           librarySource: SourceID? = nil,
                            locations: @escaping @MainActor () async throws -> [URL]) {
         guard canBeginImport, state.canEdit, let window = state.window else { return }
         operation = UUID()
@@ -135,7 +160,7 @@ final class StagedAudioImportCoordinator {
         task = Task { [weak self] in
             guard let self else { return }
             do {
-                let urls = try await locations()
+                var urls = try await locations()
                 try validateOwner(id)
                 guard store.residentModel == initialModel, store.modelGeneration == initialGeneration else {
                     throw Refusal("The drop destination changed while receiving file locations. Drop the files again.")
@@ -156,10 +181,40 @@ final class StagedAudioImportCoordinator {
                 shared.activeSourceIDs = { [weak store] in
                     store?.allSourceIDs
                 }
-                let audioScan = try await shared.scanForAudioImport(urls, in: episodeID) { [weak self] in
+                if let librarySource {
+                    urls = [try await shared.showAudioLibraryLocation(for: librarySource)]
+                    try validateDestination(id)
+                }
+                let currentModel: @MainActor () throws -> ShowDocumentModel = { [weak self] in
                     guard let self else { throw CancellationError() }
                     try self.validateDestination(id)
                     return self.store.residentModel
+                }
+                var audioScan = try await shared.scanForAudioImport(urls, in: episodeID, currentModel: currentModel)
+                scanToken = audioScan.scan.token
+                let missing = try await shared.unloadedAudioMatches(for: audioScan.scan.token)
+                try validateDestination(id)
+                if !missing.isEmpty {
+                    let identity = store.catalogIdentity
+                    let owners = store.episodeSummaries.filter { !missing.isDisjoint(with: $0.sourceIDs) }
+                    guard missing.isSubset(of: Set(owners.flatMap(\.sourceIDs))) else {
+                        throw Refusal("The matching source is no longer in the show catalog. Choose the audio again.")
+                    }
+                    await shared.discardScan(audioScan.scan.token)
+                    try validateDestination(id)
+                    scanToken = nil
+                    for owner in owners {
+                        importPins.insert(owner.id)
+                        store.pinEpisode(owner.id, owner: id)
+                        try await store.ensureEpisodeLoaded(owner.id)
+                        try validateOwner(id)
+                        guard store.catalogIdentity == identity else {
+                            throw Refusal("The show changed while loading the matching episode. Choose the audio again.")
+                        }
+                    }
+                    expected = store.residentModel
+                    expectedGeneration = store.modelGeneration
+                    audioScan = try await shared.scanForAudioImport(urls, in: episodeID, currentModel: currentModel)
                 }
                 let scan = audioScan.scan
                 do { try validateDestination(id) } catch {
@@ -167,6 +222,9 @@ final class StagedAudioImportCoordinator {
                     throw error
                 }
                 scanToken = scan.token
+                if let librarySource {
+                    try shared.requireReviewedLibrarySource(librarySource, fromScan: scan.token)
+                }
                 let candidates = scan.candidates.filter { $0.isRecording && audioScan.choices[$0.id]?.canImport == true }
                 let tracks = store.residentModel.episode(episodeID)?.audioArrangement?.tracks ?? []
                 review = .init(scan: scan, tracks: tracks, choices: audioScan.choices, selected: Set(candidates.map(\.id)),
@@ -318,7 +376,10 @@ final class StagedAudioImportCoordinator {
                 processing = nil
                 task = nil
                 await engine.discardScan(review.scan.token)
-                if scanToken == review.scan.token { scanToken = nil }
+                if operation == id, scanToken == review.scan.token {
+                    scanToken = nil
+                    releaseImportPins(owner: id)
+                }
             } catch {
                 for token in tokens { engine.discardPendingAudioImport(token) }
                 await fail(error, operation: id, published: published)
@@ -332,6 +393,7 @@ final class StagedAudioImportCoordinator {
             publicationPending = false
         }
 
+        releaseImportPins(owner: operation)
         operation = UUID()
         task?.cancel()
         task = nil
@@ -368,6 +430,12 @@ final class StagedAudioImportCoordinator {
               store.document?.mixerTransactions.isClosed != true else {
             throw Refusal("The audio destination was closed or replaced. No pending audio was published.")
         }
+
+    }
+
+    private func releaseImportPins(owner: UUID) {
+        for episode in importPins { store.unpinEpisode(episode, owner: owner) }
+        importPins.removeAll()
     }
 
     private func validateDestination(_ id: UUID) throws {
@@ -395,6 +463,7 @@ final class StagedAudioImportCoordinator {
         if let scanToken, let engine { await engine.discardScan(scanToken) }
         guard operation == id else { return }
         scanToken = nil
+        releaseImportPins(owner: id)
         processing = nil
         publicationPending = false
         task = nil

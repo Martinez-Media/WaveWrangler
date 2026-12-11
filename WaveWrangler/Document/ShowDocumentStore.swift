@@ -66,6 +66,31 @@ final class ShowDocumentStore {
     var residentRevisionCount: Int { revisions.compactMap(\.value).filter { $0.resident != nil }.count }
     func containsEpisode(_ id: EpisodeID) -> Bool { episodeSummaries.contains { $0.id == id } }
 
+    func showAudioLibraryAssets() async throws -> [ShowAudioLibraryItem] {
+        let revision = catalogRevision
+        var result: [ShowAudioLibraryItem] = []
+        for entry in revision.episodes where !entry.summary.sourceIDs.isEmpty {
+            try Task.checkCancellation()
+            if let episode = entry.resident {
+                result += ShowAudioLibraryItem.items(in: episode)
+            } else if let archive = entry.archived {
+                let header = entry.validationHeader
+                result += try await ShowCatalogWork.perform {
+                    try ShowAudioLibraryItem.items(in: archive.load(in: header))
+                }
+            }
+            guard catalogIdentity == revision.identity else {
+                throw StagedAudioImportCoordinator.Refusal("The show changed. Open the audio library again.")
+            }
+        }
+        return result.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame
+                ? $0.episodeTitle.localizedStandardCompare($1.episodeTitle) == .orderedAscending
+                : order == .orderedAscending
+        }
+    }
+
     init(model: ShowDocumentModel) {
         residentModel = model
         catalogRevision = ShowCatalogRevision(model: model)

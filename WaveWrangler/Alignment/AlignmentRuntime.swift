@@ -847,11 +847,12 @@ actor AlignmentRuntime {
         return admission
     }
 
-    private func reverify(_ admission: WaveformSourceAdmission) async throws {
+    private func reverify(_ admission: WaveformSourceAdmission, supplementalAudio: Bool = false) async throws {
         guard try await accessStore.record(for: admission.key) == admission.record,
               let fingerprint = admission.record.recordedIdentity?.fingerprint
         else { throw DecodeFailure.sourceIdentityMismatch }
-        let present = try await pipeline.decoder.captureRawIdentity(admission.url, matching: fingerprint)
+        let present = try await pipeline.decoder.captureRawIdentity(admission.url, matching: fingerprint,
+                                                                    supplementalAudio: supplementalAudio)
         guard present == admission.witness,
               try await accessStore.record(for: admission.key) == admission.record
         else { throw DecodeFailure.sourceIdentityMismatch }
@@ -1287,44 +1288,51 @@ actor AlignmentRuntime {
         }
         let key = DeviceAccessKey(showID: showID, sourceID: id)
         let record = try await sourceAccess.record(for: key)
-        let evaluation = SourceAvailabilityEvaluator(context: access).evaluate(key: key, record: record, setting: .on)
+        let evaluation = SourceAvailabilityEvaluator(context: access).evaluate(
+            key: key, record: record, setting: .on, supplementalAudio: true)
         if let refreshed = evaluation.refreshedRecord { try await sourceAccess.refresh(refreshed) }
         guard let url = evaluation.resolvedURL, evaluation.observation.access == .granted,
-              evaluation.observation.identity == .matchesRecorded, evaluation.observation.location == .present,
+              evaluation.observation.identity == .matchesRecorded,
               evaluation.observation.residency == .local,
               let snapshot = try await store.snapshot(for: key),
               let fingerprint = snapshot.record.recordedIdentity?.fingerprint else {
             throw NativeSourcePreparationFailure.notAuthorized
         }
-        let witness = try await pipeline.decoder.captureRawIdentity(url, matching: fingerprint)
+        let witness = try await pipeline.decoder.captureRawIdentity(url, matching: fingerprint, supplementalAudio: true)
+        guard let recorded = snapshot.record.recordedIdentity?.rawWitness,
+              recorded.matchesSupplementalOriginal(witness) else {
+            throw NativeSourcePreparationFailure.notAuthorized
+        }
         let admitted = WaveformSourceAdmission(key: key, record: snapshot.record, url: url, witness: witness)
-        try await validateSourceAccess(admitted, snapshot: snapshot)
+        try await validateSourceAccess(admitted, snapshot: snapshot, supplementalAudio: true)
         let read = SourceReadAdmission(source: id, location: url, witness: witness,
             authorization: .explicitUserRequest(for: id), availability: .on) { [weak self] in
                 guard let self else { throw MixerFailure.staleDependencies }
-                try await self.validateSourceAccess(admitted, snapshot: snapshot)
+                try await self.validateSourceAccess(admitted, snapshot: snapshot, supplementalAudio: true)
             }
         return .init(read: read, generation: snapshot.mutationGeneration)
     }
 
     @concurrent
-    nonisolated private func validateSourceAccess(_ admission: WaveformSourceAdmission, snapshot: DeviceAccessSnapshot) async throws {
+    nonisolated private func validateSourceAccess(_ admission: WaveformSourceAdmission, snapshot: DeviceAccessSnapshot,
+                                                   supplementalAudio: Bool = false) async throws {
         guard let store = accessStore as? any DeviceAccessSnapshotStore,
               try await store.snapshot(for: admission.key) == snapshot else {
             throw NativeSourcePreparationFailure.notAuthorized
         }
-        try await reverify(admission)
+        try await reverify(admission, supplementalAudio: supplementalAudio)
         guard try await store.snapshot(for: admission.key) == snapshot else {
             throw NativeSourcePreparationFailure.notAuthorized
         }
         let evaluation = SourceAvailabilityEvaluator(context: access).evaluate(
-            key: admission.key, record: admission.record, setting: .on)
+            key: admission.key, record: admission.record, setting: .on, supplementalAudio: supplementalAudio)
         guard evaluation.resolvedURL == admission.url, evaluation.observation.access == .granted,
-              evaluation.observation.identity == .matchesRecorded, evaluation.observation.location == .present,
+              evaluation.observation.identity == .matchesRecorded,
+              supplementalAudio || evaluation.observation.location == .present,
               evaluation.observation.residency == .local else {
             throw NativeSourcePreparationFailure.notAuthorized
         }
-        try await reverify(admission)
+        try await reverify(admission, supplementalAudio: supplementalAudio)
         guard try await store.snapshot(for: admission.key) == snapshot else {
             throw NativeSourcePreparationFailure.notAuthorized
         }

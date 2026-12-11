@@ -1,6 +1,56 @@
 import SwiftUI
 import WWCore
 
+struct ShowAudioLibrarySheet: View {
+    let store: ShowDocumentStore
+    let choose: (SourceID) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [ShowAudioLibraryItem]?
+    @State private var selection: SourceID?
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Show Audio Library").font(.title2)
+            Text("Reuse music and other audio clips from this show. The new clip has its own placement and fades.")
+                .foregroundStyle(.secondary)
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+            } else if let items {
+                if items.isEmpty {
+                    ContentUnavailableView("No audio clips yet", systemImage: "music.note.list",
+                        description: Text("Use Add Audio Clip to add music or sound effects to the show."))
+                } else {
+                    List(items, selection: $selection) { item in
+                        VStack(alignment: .leading) {
+                            Text(item.name)
+                            Text(item.episodeTitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(item.id)
+                    }
+                    .accessibilityIdentifier("ww.showAudioLibrary.items")
+                }
+            } else {
+                ProgressView("Finding audio clips in this show…")
+            }
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Review Placement") { if let selection { choose(selection) } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(selection == nil)
+                    .accessibilityIdentifier("ww.showAudioLibrary.review")
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 470, idealWidth: 550, minHeight: 300, idealHeight: 420)
+        .task {
+            do { items = try await store.showAudioLibraryAssets() }
+            catch is CancellationError { return }
+            catch { failure = "Couldn’t load the show’s audio library: \(error.localizedDescription)" }
+        }
+    }
+}
 struct AudioImportReviewSheet: View {
     @State var review: AudioImportReview
     let cancel: () -> Void
@@ -8,7 +58,7 @@ struct AudioImportReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Add Audio").font(.title2)
+            Text("Add Audio Clips").font(.title2)
             Text("Selection is metadata-only. Import explicitly authorizes read-only local audio qualification. No originals are copied, changed, or silently downloaded.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             if review.scan.uncountedSkips.unreadable > 0 {

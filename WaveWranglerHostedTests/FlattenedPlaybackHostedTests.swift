@@ -268,6 +268,11 @@ struct FlattenedPlaybackHostedTests {
         let changed = editor.setBoundaryTimes(range: range, speakerIn: 0.5, speakerOut: 4)
         try #require(changed, "\(editor.error ?? "")")
         editor.refresh()
+        let restricted = try #require(editor.production)
+        #expect(restricted.restrictSpeech)
+        #expect(restricted.speechGain(atProgramFrame: 23_999) == 0)
+        #expect(restricted.speechGain(atProgramFrame: 48_000) == 1)
+        #expect(restricted.speechGain(atProgramFrame: 192_000) == 0)
         let saved = f.document.store.residentModel
         f.document.undoManager?.undo()
         editor.refresh()

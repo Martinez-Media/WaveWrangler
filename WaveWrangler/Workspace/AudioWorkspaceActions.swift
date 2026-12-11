@@ -58,6 +58,14 @@ struct AudioWorkspaceActions: View {
         .controlSize(.small)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ww.audioWorkspace.actions")
+        .sheet(isPresented: Binding(get: { alignment.audioEditor.importer.audioLibraryPresented },
+                                    set: { alignment.audioEditor.importer.audioLibraryPresented = $0 }),
+               onDismiss: addSelectedLibraryAudio) {
+            ShowAudioLibrarySheet(store: state.store) { item in
+                alignment.audioEditor.importer.audioLibrarySelection = item
+                alignment.audioEditor.importer.audioLibraryPresented = false
+            }
+        }
         .sheet(item: Binding(get: { alignment.audioEditor.insertionSession },
                             set: { _ in alignment.audioEditor.dismissInsertion() })) { session in
             AudioInsertionSheet(editor: alignment.audioEditor, session: session)
@@ -101,23 +109,40 @@ struct AudioWorkspaceActions: View {
 
     private var addMenu: some View {
         Menu("Add", systemImage: "plus") {
-            Button("Add Audio…", systemImage: "plus") {
+            Button("Add Audio Clip…", systemImage: "plus") {
                 alignment.addAudio(in: state)
             }
             .disabled(!state.canEdit)
             .accessibilityIdentifier("ww.audioWorkspace.addAudio")
+            Button("From Show Audio Library…", systemImage: "music.note.list") {
+                alignment.audioEditor.importer.audioLibraryPresented = true
+            }
+            .accessibilityIdentifier("ww.audioWorkspace.showAudioLibrary")
+            Button("Add Speaker Recording…", systemImage: "mic") {
+                SourceCommands.handler.importSources(store: state.store, episode: alignment.episodeID, window: state.window)
+            }
+            .accessibilityIdentifier("ww.audioWorkspace.addSpeakerRecording")
+            Divider()
             Button("New Audio Track") { alignment.audioEditor.addTrack() }
             .disabled(!state.canEdit)
             .accessibilityIdentifier("ww.audioWorkspace.audioTracks")
             AudioInsertionControls(editor: alignment.audioEditor,
                 programPlayhead: alignment.presentationTimeline.programTime(forDisplayTime: alignment.waveformPlayheadSeconds))
             Divider()
-            Button("Add recordings or speakers…") { state.recordingsPresented = true }
+            Button("Recordings & Speakers…") { state.recordingsPresented = true }
                 .accessibilityIdentifier("ww.audioWorkspace.add")
         }
+
         .fixedSize()
         .disabled(!state.canEdit || TrackProcessingOperation.current(alignment: alignment, cleanup: state.cleanupModel) != nil)
         .accessibilityIdentifier("ww.controlBar.add")
+    }
+
+    private func addSelectedLibraryAudio() {
+        let importer = alignment.audioEditor.importer
+        guard let source = importer.audioLibrarySelection else { return }
+        importer.audioLibrarySelection = nil
+        alignment.addAudio(in: state, librarySource: source)
     }
 
     private var listeningMenu: some View {

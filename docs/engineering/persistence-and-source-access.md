@@ -279,6 +279,13 @@ mixer/review windows reuse the same native owner and document history.
 
 ## Metadata, permission and content
 
+Supplemental clip reuse and playback ignore historical creation-date changes
+when the other saved identity fields match. A valid bookmark can follow that
+file to its current location. This does not relax recording alignment or
+transcript identity, cloud residency, exact live descriptor witnesses, or
+format and clip-frame checks. A historical fingerprint is never used in place
+of a current witness.
+
 Source state distinguishes unknown, missing, changed, denied, unverified,
 residency, transfer and physical identity. A path, filename, bookmark, sample
 geometry or saved witness is never sufficient authorization.

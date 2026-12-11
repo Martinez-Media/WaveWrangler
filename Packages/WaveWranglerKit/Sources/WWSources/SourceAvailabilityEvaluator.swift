@@ -32,7 +32,8 @@ public struct SourceAvailabilityEvaluator: Sendable {
         key: DeviceAccessKey,
         record: DeviceAccessRecord?,
         setting: SourceAvailabilitySetting,
-        transfer: TransferState? = nil
+        transfer: TransferState? = nil,
+        supplementalAudio: Bool = false
     ) -> SourceEvaluation {
         var observation = AvailabilityObservation(observedAt: context.now(), provenance: context.io.provenance)
         guard let record, record.key == key, let bookmark = record.bookmark else {
@@ -53,7 +54,8 @@ public struct SourceAvailabilityEvaluator: Sendable {
             return SourceEvaluation(key: key, observation: observation, refreshedRecord: nil, resolvedURL: nil, supportsDownloadRequest: false)
         case let .resolved(url, isStale):
             return context.withScopedAccess(to: url) { scopedURL in
-                observeResolved(key: key, url: scopedURL, isStale: isStale, record: record, setting: setting, transfer: transfer, into: &observation)
+                observeResolved(key: key, url: scopedURL, isStale: isStale, record: record, setting: setting,
+                                transfer: transfer, supplementalAudio: supplementalAudio, into: &observation)
             }
         }
     }
@@ -106,6 +108,7 @@ public struct SourceAvailabilityEvaluator: Sendable {
         record: DeviceAccessRecord,
         setting: SourceAvailabilitySetting,
         transfer: TransferState?,
+        supplementalAudio: Bool,
         into observation: inout AvailabilityObservation
     ) -> SourceEvaluation {
         let metadata: SourceMetadata
@@ -136,7 +139,10 @@ public struct SourceAvailabilityEvaluator: Sendable {
         }
 
         // Identity (metadata only).
-        let comparison = record.recordedIdentity.map { $0.fingerprint.compare(to: metadata.fingerprint) }
+        let comparison = record.recordedIdentity.map {
+            supplementalAudio ? $0.fingerprint.compareSupplementalAudio(to: metadata.fingerprint)
+                : $0.fingerprint.compare(to: metadata.fingerprint)
+        }
         if let comparison, let recorded = record.recordedIdentity {
             observation.identity = recorded.identityState(for: comparison)
         } else {

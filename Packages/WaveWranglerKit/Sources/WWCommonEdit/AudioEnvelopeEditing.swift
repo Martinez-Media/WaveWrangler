@@ -73,18 +73,14 @@ public struct AudioEnvelopeEditing: Sendable {
                 && points[index - 1].amplitude != points[index].amplitude {
             overlapsRamp = true
         }
+        if initial != current, start > 0, !points.isEmpty {
+            overlapsRamp = true
+        }
         // Skip the overwritten ramp's tail and following holds to find the next actual ramp.
         // Every level changed to establish that hold is included in the replacement review.
         let duration = try AudioEnvelopeCoordinate(numerator: evaluator.durationFrames)
         var heldUntil: AudioEnvelopeCoordinate?
-        var result = evaluator.envelope
-        if start > 0, initial != current {
-            // Preserve preceding output samples when the requested start level introduces a step.
-            result = try evaluator.settingPoint(atLocalFrame: start - 1,
-                amplitude: evaluator.amplitude(atLocalFrame: start - 1))
-        }
-        result = try AudioEnvelopeEvaluator(envelope: result, durationFrames: evaluator.durationFrames)
-            .settingPoint(atLocalFrame: start, amplitude: initial)
+        var result = try evaluator.settingPoint(atLocalFrame: start, amplitude: initial)
         result = try AudioEnvelopeEvaluator(envelope: result, durationFrames: evaluator.durationFrames)
             .settingPoint(atLocalFrame: end, amplitude: target)
         let keyed = try result.points.map { (try localCoordinate(of: $0), $0) }

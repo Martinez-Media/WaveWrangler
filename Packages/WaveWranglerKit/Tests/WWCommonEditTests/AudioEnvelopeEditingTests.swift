@@ -65,13 +65,14 @@ struct AudioEnvelopeEditingTests {
                 "Do not invent a bridging ramp across the overwritten ramp's tail or a later hold.")
     }
 
-    @Test func explicitEndpointsFadeUnityAndPreserveAudioBeforeCustomStarts() throws {
-        let unity = try editing().fade(from: 0, to: 100, direction: .fadeIn,
+    @Test func explicitEndpointsCreateTwoKnotsAndReconnectExistingAutomation() throws {
+        let unity = try editing().fade(from: 100, to: 200, direction: .fadeIn,
             target: 1, initialAmplitude: 0).confirmed(replacing: false)
+        #expect(unity.points.map(\.frame) == [100, 200])
         let unityEvaluator = try editing(unity).evaluator
-        #expect(try unityEvaluator.amplitude(atLocalFrame: 0) == 0)
-        #expect(try unityEvaluator.amplitude(atLocalFrame: 50) == 0.5)
-        #expect(try unityEvaluator.amplitude(atLocalFrame: 100) == 1)
+        #expect(try unityEvaluator.amplitude(atLocalFrame: 99) == 0)
+        #expect(try unityEvaluator.amplitude(atLocalFrame: 150) == 0.5)
+        #expect(try unityEvaluator.amplitude(atLocalFrame: 200) == 1)
         let original = AudioClipEnvelope(points: [
             .init(frame: 0, amplitude: 0.25), .init(frame: 200, amplitude: 1),
         ])
@@ -82,11 +83,10 @@ struct AudioEnvelopeEditingTests {
             let edit = try helper.fade(from: 100, to: 150, direction: direction,
                 target: target, initialAmplitude: initial)
             #expect(edit.requiresReplacement)
-            let evaluator = try editing(edit.confirmed(replacing: true)).evaluator
-            for frame: Int64 in 0..<100 {
-                #expect(abs(try evaluator.amplitude(atLocalFrame: frame)
-                    - helper.evaluator.amplitude(atLocalFrame: frame)) < 1e-12)
-            }
+            let result = try edit.confirmed(replacing: true)
+            #expect(!result.points.contains { $0.frame == 99 })
+            let evaluator = try editing(result).evaluator
+            #expect(abs(try evaluator.amplitude(atLocalFrame: 50) - (0.25 + initial) / 2) < 1e-12)
             #expect(try evaluator.amplitude(atLocalFrame: 100) == initial)
             #expect(abs(try evaluator.amplitude(atLocalFrame: 125) - (initial + target) / 2) < 1e-12)
             #expect(try evaluator.amplitude(atLocalFrame: 150) == target)

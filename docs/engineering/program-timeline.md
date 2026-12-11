@@ -118,8 +118,9 @@ rewrite source-local envelope coordinates.
 
 `AudioEnvelopeEditing` prepares a full reviewed value. Fades start at the current
 clip-local playhead and end strictly later within audible output. Start/end
-levels are editable; a custom start can introduce an explicit step while
-preserving preceding output. Duration/end-time controls share checked whole
+levels are editable. A bare envelope gets two knots with held endpoints, not
+an implicit pre-start step. An existing curve reconnects to the new start;
+changing that incoming curve requires confirmation. Duration/end-time controls share checked whole
 frames. Numeric points also support exact numerator/denominator positions.
 
 Overwritten knots, crossed ramps and changed holds require explicit replacement
@@ -133,6 +134,10 @@ one canonical Undo action, not persistent preview state or a second DSP path.
 
 The Add Audio picker defaults to overlay. Timeline drops default to sequential,
 with explicit order/destination/position and an Overlay choice in review.
+The Show Audio Library enumerates qualified supplemental assets from episode
+metadata, decoding archived episodes one at a time without making them resident
+or opening media. Placement review temporarily pins matching owners and checks
+the selected source against the reviewed physical matches before import.
 Every selected file qualifies before one `settingAudioState`/Add Audio
 transaction. Sequential placement uses each checked duration and a fresh inverse
 anchor; the batch itself never inserts time.
@@ -178,6 +183,9 @@ raw transcript provenance or unrelated source measurements.
 `Episode.productionRange` stores optional start/end anchors and `restrictSpeech`
 (default false). Neutral settings remove the optional value. These are canonical
 audible edits with Undo, not view preferences or changes to original IN/OUT keys.
+The Boundaries controls enable restriction when the user sets a speaker marker
+and clear it when both return to Automatic, in the same Undo transaction. The
+explicit override and analysis-only working range controls remain separate.
 
 `EpisodeProductionProjection` is shared by production, boundary editors,
 markers and clocks. It refuses mismatched composition, stale explicit Speaker

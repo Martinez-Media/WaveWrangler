@@ -127,6 +127,7 @@ struct AudioFadeHostedTests {
         draft.startLevel = "0.7"
         draft.level = "0.2"
         draft.silence = false
+        draft.replacing = true
         let beforeOut = f.document.store.residentModel
         try #require(editor.commitFade(outgoing, draft: draft))
         let after = f.document.store.residentModel
@@ -140,7 +141,7 @@ struct AudioFadeHostedTests {
         let selected = try #require(editor.selected)
         let evaluator = try AudioEnvelopeEvaluator(envelope: selected.clip.envelope, durationFrames: 96_000)
         #expect(try evaluator.amplitude(atLocalFrame: 0) == 0.1)
-        #expect(try evaluator.amplitude(atLocalFrame: 47_999) == 0.8)
+        #expect(abs(try evaluator.amplitude(atLocalFrame: 36_000) - 0.75) < 1e-12)
         #expect(try evaluator.amplitude(atLocalFrame: 48_000) == 0.7)
         #expect(try evaluator.amplitude(atLocalFrame: 72_000) == 0.2)
         let range: Range<Int64> = 96_000..<192_000, episode = f.model.episodeID

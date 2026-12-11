@@ -97,13 +97,15 @@ public struct SourceDecoder: Sendable {
     @concurrent
     public func captureRawIdentity(
         _ url: URL,
-        matching fingerprint: FileSystemFingerprint
+        matching fingerprint: FileSystemFingerprint,
+        supplementalAudio: Bool = false
     ) async throws(DecodeFailure) -> RawSourceIdentity {
         try Self.checkCancellation()
         do {
             return try await access.withScopedAccess(to: url) { scoped in
                 let before = try preflight(scoped)
-                guard before.fingerprint == fingerprint else { throw DecodeFailure.sourceIdentityMismatch }
+                guard supplementalAudio ? fingerprint.compareSupplementalAudio(to: before.fingerprint).isExactMatch
+                    : before.fingerprint == fingerprint else { throw DecodeFailure.sourceIdentityMismatch }
                 let raw = try SystemSourceContentIO().captureRawIdentity(scoped, matching: before, io: access.io)
                 try Self.checkCancellation()
                 return raw

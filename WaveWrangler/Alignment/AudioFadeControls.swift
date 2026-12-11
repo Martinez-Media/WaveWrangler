@@ -139,10 +139,13 @@ struct AudioFadeDraft {
         switch session.purpose {
         case .fade(let direction, let start):
             length = AudioInsertionSheet.seconds(min(48_000, session.editing.evaluator.durationFrames - start))
-            startLevel = direction == .fadeIn ? "0" : String(session.currentAmplitude)
-            startSilence = direction == .fadeIn || session.currentAmplitude == 0
-            level = direction == .fadeIn ? String(session.currentAmplitude) : "0"
-            silence = direction == .fadeOut || session.currentAmplitude == 0
+            let startsFromSilence = direction == .fadeIn
+                && (session.editing.evaluator.envelope.points.isEmpty || session.currentAmplitude == 1)
+            let initial = startsFromSilence ? 0 : session.currentAmplitude
+            startLevel = initial == 0 ? "0" : String(initial)
+            startSilence = initial == 0
+            level = direction == .fadeIn ? "1" : "0"
+            silence = direction == .fadeOut
             localFrame = session.initialLocalFrame
         case .point(let index):
             let point = session.projected.clip.envelope.points[index]
@@ -223,6 +226,13 @@ struct AudioFadeSheet: View {
                     .accessibilityIdentifier("ww.audioFade.start")
                 Text("Evaluated current amplitude: \(AudioFadeInput.levelText(session.currentAmplitude))")
                     .accessibilityIdentifier("ww.audioFade.current")
+                if !session.editing.evaluator.envelope.points.isEmpty {
+                    Button("Use Current Level as Start") {
+                        draft.startLevel = String(session.currentAmplitude)
+                        draft.startSilence = session.currentAmplitude == 0
+                    }
+                    .help("Use the existing envelope's level at the playhead to avoid a dip into the new fade.")
+                }
                 HStack {
                     Picker("Fade length", selection: $draft.usingEnd) {
                         Text("Duration (seconds)").tag(false)
@@ -270,7 +280,7 @@ struct AudioFadeSheet: View {
                              : "\(edit.envelope.points.count) points after this edit. Endpoints hold; each ramp is linear amplitude.")
                             .accessibilityIdentifier("ww.audioFade.preview")
                         if edit.overlapsRamp {
-                            Text("The new interval crosses existing ramp automation. Applying replaces that interval.")
+                            Text("This changes existing ramp automation or the approach to the fade. Use the current level as the start to avoid an unintended dip.")
                         }
                         ForEach(Array(edit.replacedPoints.enumerated()), id: \.offset) { _, point in
                             if let local = try? session.editing.localCoordinate(of: point) {

@@ -13,7 +13,8 @@ struct EpisodeBoundaryControls: View {
     }
 
     var body: some View {
-        Menu("Boundaries", systemImage: "arrow.left.and.right") {
+        Menu(editor.episode?.productionRange?.restrictSpeech == true ? "Boundaries · Speech Restricted" : "Boundaries",
+             systemImage: editor.episode?.productionRange?.restrictSpeech == true ? "speaker.slash" : "arrow.left.and.right") {
             boundaryMenu(start: true)
             boundaryMenu(start: false)
             Divider()
@@ -35,7 +36,7 @@ struct EpisodeBoundaryControls: View {
         }
         .fixedSize()
         .accessibilityIdentifier("ww.audioWorkspace.boundaries")
-        .help("Episode Start/End bounds the mix. Optional speech restriction silences spoken tracks outside Speaker In/Out; music and master effect tails may continue. Stop silences everything immediately.")
+        .help("Setting Speaker In or Out silences spoken tracks outside the range in Mix and export. Use this menu to turn that off. Music and master effect tails may continue.")
         .popover(isPresented: $editing) { EpisodeBoundaryEditor(model: model, cleanup: cleanup) }
     }
 
@@ -62,17 +63,17 @@ struct EpisodeBoundaryControls: View {
 
     private func speakerMenu(start: Bool) -> some View {
         let name = start ? "Speaker In" : "Speaker Out"
-        let range = cleanup?.episode?.cleanup?.workingRange
+        let range = editor.episode?.cleanup?.workingRange
         let seconds = start ? range?.tracksIn : range?.tracksOut
         let projected = start ? editor.production?.speakerProgramFrames?.lowerBound : editor.production?.speakerProgramFrames?.upperBound
         return Menu(name) {
             Button("Set \(name) at Playhead") {
-                guard let cleanup, let aligned = model.speakerBoundaryTime(
+                guard let aligned = model.speakerBoundaryTime(
                     atDisplayTime: model.waveformPlayheadSeconds, start: start) else { return }
-                cleanup.saveRange(inValue: start ? aligned : range?.tracksIn,
-                                  outValue: start ? range?.tracksOut : aligned)
+                _ = editor.setBoundaryTimes(range: editor.episode?.productionRange ?? .init(),
+                    speakerIn: start ? aligned : range?.tracksIn, speakerOut: start ? range?.tracksOut : aligned)
             }
-            .disabled(!writable || cleanup == nil)
+            .disabled(!writable || editor.production == nil)
             .accessibilityIdentifier("ww.boundaries.\(start ? "speakerIn" : "speakerOut").set")
             Button("Go to \(name)") {
                 guard let projected else { return }
@@ -80,8 +81,8 @@ struct EpisodeBoundaryControls: View {
             }
             .disabled(projected == nil)
             Button("Reset \(name) to Automatic") {
-                cleanup?.saveRange(inValue: start ? nil : range?.tracksIn,
-                                   outValue: start ? range?.tracksOut : nil)
+                _ = editor.setBoundaryTimes(range: editor.episode?.productionRange ?? .init(),
+                    speakerIn: start ? nil : range?.tracksIn, speakerOut: start ? range?.tracksOut : nil)
             }
             .disabled(!writable || seconds == nil)
         }

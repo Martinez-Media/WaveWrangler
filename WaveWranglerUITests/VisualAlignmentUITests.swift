@@ -72,7 +72,7 @@ final class VisualAlignmentUITests: XCTestCase {
         app.typeKey("z", modifierFlags: .command)
         XCTAssertTrue(waitUntil { rows.count == 1 })
 
-        app.buttons["Add recordings or speakers"].click()
+        app.buttons["ww.audioWorkspace.add"].click()
         let sheet = app.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
         // The outline document can exceed its viewport while adaptive columns refit.
