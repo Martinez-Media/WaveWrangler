@@ -28,9 +28,29 @@ explicit acceptance and can reset downstream work; inspect the warning.
 ## Review automatic proposals
 
 Open the timeline control bar's **More** menu and choose **Align Tracks** to
-analyze eligible recordings, or use a recording's **Align** action for an
-individual match. Review results in
-**Review Tracks Alignment**.
+analyze eligible recordings and inspect **Review Tracks Alignment**. For one
+recording, choose **Quick Match** to look near the beginning for an early shared
+sound. Preview the offset, then choose **Apply Offset Only** to move the recorder
+segment at original speed. Later timing is not verified by Quick Match.
+Analysis progress and results appear below the timeline, without scrolling to
+the end of the track list.
+
+Choose **Deeper Review** from the recording or its result to check more of the
+overlap. **Review Offset and Steady Drift** defaults to **Offset only**; choose
+**Steady drift correction** explicitly to apply the measured rate.
+**Find Offset with Adaptive Analysis** uses the detailed matcher to suggest
+one shift at original speed. It reports disagreement rather than proposing a
+shift when the measured passages are too far apart.
+**Review Adaptive Timing for This File** is separate and proposes variable
+timing only for the selected file. To preserve a hardware recording's speed,
+place it first using an offset and then select the backup as the adaptive target
+if the hardware recording is available as its timed speaker match.
+
+If a result needs a multichannel assignment, the review names the recording.
+In **Recordings & Speakers**, select that recording, turn off **Unknown** under
+**Channel**, and choose the channel containing the assigned speaker's voice.
+If the matching recording is on another recorder that is not yet aligned,
+accept that recorder's timing first, then run **Align Tracks** again.
 
 Measured offset/rate proposals describe supported intervals, not a probability
 that an entire recording is correct. Preview the proposed waveform, compare
@@ -46,9 +66,9 @@ use manual timing. Microphone distance can also resemble a timing offset.
 
 ## Adaptive file timing
 
-When one offset/rate cannot explain changing delay, automatic analysis can
-propose experimental adaptive timing. **Adaptive review** also lets you request
-it for a selected file.
+When one offset/rate cannot explain changing delay, batch **Align Tracks** can
+propose experimental adaptive timing. For a selected file, request it explicitly
+through **Deeper Review**.
 
 The preview distinguishes locally supported timing runs from uncertain gaps
 and ends. **Accept file timing and retain all audio** keeps unmatched audio using
@@ -104,7 +124,10 @@ aligned. **Compare Aligned Audio** is a short reference/target listening check,
 not an export.
 
 For the finished episode, use [Production Mix](mixer.md). Timing edits use Save
-and Undo/Redo. If downstream text, boundaries, or cuts become stale, review
+and Undo/Redo. If analysis is blocked until the current timing is saved, choose
+**Save and Verify** at the top of the **Alignment** pane. It uses the same show
+save as **File > Save**. Once saving finishes, run **Align Tracks** again.
+If downstream text, boundaries, or cuts become stale, review
 their status instead of assuming they were retimed.
 
 [User guide](README.md)

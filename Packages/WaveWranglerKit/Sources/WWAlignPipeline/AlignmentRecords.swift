@@ -167,6 +167,8 @@ public struct AbstentionRecord: Sendable, Codable, Equatable {
 /// The full, versioned result of analyzing one epoch against the timeline reference.
 public struct EpochAnalysisRecord: Sendable, Codable, Equatable {
     public static let currentVersion = 4
+    static let quickMatchEstimator = "ww-quick-match/1"
+    public var isQuickMatch: Bool { estimator == Self.quickMatchEstimator }
 
     public var recordVersion: Int
     public var estimator: String
@@ -283,7 +285,7 @@ public struct EpochAnalysisRecord: Sendable, Codable, Equatable {
         flags = automatic.flags
     }
 
-    private static func window(_ evidence: DelayEvidence) -> WindowRecord {
+    static func window(_ evidence: DelayEvidence) -> WindowRecord {
         WindowRecord(
             index: evidence.station, groupClockCenter: evidence.targetCenter, status: evidence.status,
             peakScore: evidence.nccScore, secondPeakScore: evidence.nccSecond, periodicityScore: 0,
@@ -326,6 +328,20 @@ public struct EpochAnalysisRecord: Sendable, Codable, Equatable {
         let record = try decoder.decode(EpochAnalysisRecord.self, from: data)
         guard record.recordVersion == currentVersion else { throw AnalysisRecordError.unsupportedVersion(record.recordVersion) }
         return record
+    }
+}
+
+extension ProposalRecord {
+    public var offsetOnlySeconds: Double {
+        segment.alignedOffset.approximateDouble
+            + (segment.rateRatio.approximateDouble - 1) * segment.groupClockStart.approximateDouble
+    }
+
+    public var offsetOnlyPreview: AffineClockSegment? {
+        guard let nanoseconds = Int64(exactly: (offsetOnlySeconds * 1_000_000_000).rounded()),
+              let offset = try? ExactRational(nanoseconds, 1_000_000_000) else { return nil }
+        return try? AffineClockSegment(groupClockStart: segment.groupClockStart, groupClockEnd: segment.groupClockEnd,
+                                      rateRatio: .one, alignedOffset: offset)
     }
 }
 

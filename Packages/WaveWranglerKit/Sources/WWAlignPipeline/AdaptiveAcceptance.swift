@@ -45,6 +45,72 @@ extension AlignmentPipeline {
         facts sourceFacts: [SourceID: SourceFacts],
         map: AlignedTimelineMap, includeEstimated: Bool
     ) async throws -> SourceTimingCorrection {
+        let verified = try await verifiedAdaptiveIntervals(model: model, episode: episodeID, record: record,
+            sources: sources, authorizations: authorizations, facts: sourceFacts, map: map)
+        let curve = includeEstimated
+            ? try SourceTimingSegment.preservingAudio(in: verified.intervals, duration: Double(record.target.sourceFrames) / Double(record.target.sourceRate))
+            : verified.intervals
+        let correction = SourceTimingCorrection(
+            source: record.target.source, group: record.target.group, epoch: record.target.epoch, reference: record.reference.source,
+            sourceRate: record.target.sourceRate, sourceFrames: record.target.sourceFrames, channelCount: record.target.channelCount,
+            analysisDigest: verified.analysisDigest, processing: PitchPreservingAudio.identifier, segments: curve
+        )
+        guard correction.isValid else { throw AlignmentAcceptanceError.invalidMap("No valid adaptive interval remains.") }
+        return correction
+    }
+
+    public func acceptAdaptiveOffset(
+        model: ShowDocumentModel, episode episodeID: EpisodeID, record: AdaptiveAnalysisRecord,
+        sources: [AlignmentSource], authorizations: [ContentWorkAuthorization]
+    ) async throws -> AcceptedAlignment {
+        let preparation = try await prepareManual(
+            model: model, episode: episodeID, sources: sources, authorizations: authorizations
+        )
+        let map: AlignedTimelineMap
+        if model.episode(episodeID)?.alignment?.acceptedRevision != nil {
+            map = try await verifiedAcceptedMap(model: model, episode: episodeID)
+        } else {
+            map = try MapAcceptance.build(
+                plan: preparation.plan, facts: preparation.facts, analyses: [:], decisions: [:], prior: nil
+            ).map
+        }
+        guard let episode = model.episode(episodeID), !episode.positionIsLocked(record.target.group),
+              !(episode.alignment?.acceptedMap?.sourceCorrections ?? []).contains(where: { $0.group == record.target.group }) else {
+            throw AlignmentAcceptanceError.invalidMap("Unlock the target recorder and remove any adaptive correction on it before applying an offset.")
+        }
+        if let placement = map.groups.first(where: { $0.group == record.target.group })?
+            .placements.first(where: { $0.occurrence.source == record.target.source }),
+           placement.spans.count != 1 || placement.spans.first?.groupClockOffset != .zero {
+            throw AlignmentAcceptanceError.invalidMap("This recording has a split or shifted source placement. Use manual timing for its segments.")
+        }
+        let verified = try await verifiedAdaptiveIntervals(model: model, episode: episodeID, record: record,
+            sources: sources, authorizations: authorizations, facts: preparation.facts, map: map)
+        let review = AdaptiveOffsetReview.evaluate(verified.intervals.filter { $0.kind == nil },
+            frames: record.target.sourceFrames, rate: record.target.sourceRate)
+        guard review == record.offsetReview, case let .proposed(offset, _, _) = review else {
+            throw AlignmentAcceptanceError.invalidMap("The measured passages do not support the reviewed single offset.")
+        }
+        try Task.checkCancellation()
+        let decision = EpochMapDecision.numeric(ppm: 0, offsetMilliseconds: offset * 1000,
+            note: "Offset only from independently measured adaptive passages; original playback speed.")
+        if let group = map.groups.first(where: { $0.group == record.target.group }),
+           group.placements.contains(where: {
+               $0.occurrence.source == record.target.source && $0.spans.contains { $0.epoch == record.target.epoch }
+           }), group.epochs.contains(where: {
+               guard $0.epoch == record.target.epoch, case .mapped = $0.mapping else { return false }
+               return true
+           }) {
+            return try await reviseAcceptedMap(model: model, episode: episodeID, decisions: [record.target.epoch: decision])
+        }
+        return try await accept(model: model, episode: episodeID, report: preparation,
+            decisions: [record.target.epoch: decision])
+    }
+
+    private func verifiedAdaptiveIntervals(
+        model: ShowDocumentModel, episode episodeID: EpisodeID, record: AdaptiveAnalysisRecord,
+        sources: [AlignmentSource], authorizations: [ContentWorkAuthorization],
+        facts sourceFacts: [SourceID: SourceFacts], map: AlignedTimelineMap
+    ) async throws -> (intervals: [SourceTimingSegment], analysisDigest: String) {
         guard let episode = model.episode(episodeID), let key = record.analysisKey,
               record.version == AdaptiveAlignment.version, record.estimator == AdaptiveAlignment.identifier,
               record.referenceRevision == episode.alignment?.acceptedRevision,
@@ -94,15 +160,6 @@ extension AlignmentPipeline {
         }
         let confirmed = AdaptiveAnalysisRecord.projectedIntervals(timing: timing, scale: scale, translation: translation,
                                                                  lower: lower, upper: upper, includeEstimated: false)
-        let curve = includeEstimated
-            ? try SourceTimingSegment.preservingAudio(in: confirmed, duration: Double(facts.frameCount) / Double(facts.sampleRate))
-            : confirmed
-        let correction = SourceTimingCorrection(
-            source: record.target.source, group: group, epoch: targetEpoch, reference: record.reference.source,
-            sourceRate: facts.sampleRate, sourceFrames: facts.frameCount, channelCount: facts.channelCount,
-            analysisDigest: key.digest, processing: PitchPreservingAudio.identifier, segments: curve
-        )
-        guard correction.isValid else { throw AlignmentAcceptanceError.invalidMap("No valid adaptive interval remains.") }
         let eligibility = ContentEligibility(
             sources: sources, authorizations: authorizations, registered: await coordinator.inputs.sources
         )
@@ -126,7 +183,7 @@ extension AlignmentPipeline {
               await coordinator.readyPayload(for: DerivedSlot("adaptive/\(record.target.source)"), matching: key) != nil else {
             throw AlignmentAcceptanceError.invalidMap("Adaptive evidence changed during acceptance. Analyze again.")
         }
-        return correction
+        return (confirmed, key.digest)
     }
 
     public func removeAdaptiveCorrection(

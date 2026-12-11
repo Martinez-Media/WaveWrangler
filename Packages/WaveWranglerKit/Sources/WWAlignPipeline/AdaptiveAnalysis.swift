@@ -4,6 +4,40 @@ import WWAutoAlign
 import WWCore
 import WWDecode
 import WWDerived
+import WWTimeMap
+
+public enum AdaptiveOffsetReview: Sendable, Equatable {
+    case insufficientEvidence
+    case inconsistent(spreadMilliseconds: Double)
+    case proposed(offsetSeconds: Double, maximumDeviationMilliseconds: Double, preview: AffineClockSegment)
+
+    static func evaluate(_ measured: [SourceTimingSegment], frames: Int64, rate: Int) -> Self {
+        guard let first = measured.first, let last = measured.last,
+              last.sourceEnd - first.sourceStart >= 10,
+              measured.reduce(0, { $0 + $1.sourceEnd - $1.sourceStart }) >= 5 else {
+            return .insufficientEvidence
+        }
+        let offsets = measured.flatMap { region in
+            let start = region.alignedStart - region.sourceStart
+            return [start, start + (region.rateRatio - 1) * (region.sourceEnd - region.sourceStart)]
+        }
+        guard let lower = offsets.min(), let upper = offsets.max(), lower.isFinite, upper.isFinite else {
+            return .insufficientEvidence
+        }
+        let spread = upper - lower
+        guard spread <= 0.080 else { return .inconsistent(spreadMilliseconds: spread * 1000) }
+        let offset = lower + spread / 2
+        guard let nanoseconds = Int64(exactly: (offset * 1_000_000_000).rounded()),
+              let end = try? ExactRational(frames, Int64(rate)),
+              let shift = try? ExactRational(nanoseconds, 1_000_000_000),
+              let segment = try? AffineClockSegment(groupClockStart: .zero, groupClockEnd: end,
+                                                     rateRatio: .one, alignedOffset: shift) else {
+            return .insufficientEvidence
+        }
+        return .proposed(offsetSeconds: shift.approximateDouble,
+                         maximumDeviationMilliseconds: spread * 500, preview: segment)
+    }
+}
 
 /// Source-local evidence, accepted separately from recorder-group clock decisions.
 public struct AdaptiveAnalysisRecord: Sendable, Equatable, Codable {
@@ -59,6 +93,10 @@ public struct AdaptiveAnalysisRecord: Sendable, Equatable, Codable {
     public var audioPreservationError: SourceTimingSegment.AudioPreservationError? {
         if case let .failure(error) = audioPreservation { return error }
         return nil
+    }
+
+    public var offsetReview: AdaptiveOffsetReview {
+        .evaluate(playbackIntervals().filter { $0.kind == nil }, frames: target.sourceFrames, rate: target.sourceRate)
     }
 
     static func projectedIntervals(

@@ -440,7 +440,7 @@ public final class AlignmentPipeline: Sendable {
         model: ShowDocumentModel, episode episodeID: EpisodeID,
         sources: [AlignmentSource], authorizations: [ContentWorkAuthorization],
         targetEpoch: RecordingEpochID, speaker: SpeakerID,
-        referenceSource: SourceID? = nil, targetSource: SourceID? = nil
+        referenceSource: SourceID? = nil, targetSource: SourceID? = nil, quickMatch: Bool = false
     ) async throws -> AlignmentAnalysisReport {
         let base = try await prepareManual(
             model: model, episode: episodeID, sources: sources, authorizations: authorizations
@@ -448,7 +448,7 @@ public final class AlignmentPipeline: Sendable {
         return try await analyzeSpeaker(
             model: model, episode: episodeID, sources: sources, authorizations: authorizations,
             targetEpoch: targetEpoch, speaker: speaker, referenceSource: referenceSource,
-            targetSource: targetSource, base: base
+            targetSource: targetSource, base: base, quickMatch: quickMatch
         )
     }
 
@@ -551,7 +551,7 @@ public final class AlignmentPipeline: Sendable {
         sources: [AlignmentSource], authorizations: [ContentWorkAuthorization],
         targetEpoch: RecordingEpochID, speaker: SpeakerID,
         referenceSource: SourceID?, targetSource: SourceID?, base: AlignmentAnalysisReport,
-        replacingReference: Bool = false
+        replacingReference: Bool = false, quickMatch: Bool = false
     ) async throws -> AlignmentAnalysisReport {
         guard let episode = model.episode(episodeID) else {
             throw AlignmentAcceptanceError.episodeNotFound(episodeID)
@@ -616,6 +616,7 @@ public final class AlignmentPipeline: Sendable {
             unit.targetChannel = option.targetChannel
             unit.referenceMapDigest = digest
             unit.automatic = true
+            unit.quickMatch = quickMatch
             return unit
         }
         func run(_ unit: AnalysisUnit) async -> (PipelineJobResult, EpochAnalysisRecord?) {
@@ -684,21 +685,25 @@ public final class AlignmentPipeline: Sendable {
             throw AlignmentAcceptanceError.invalidMap("The matched speaker's reference has no continuous accepted timing.")
         }
         let sourceRate = Double(record.reference.sourceRate)
+        let placementOffset = record.isQuickMatch ? span.groupClockOffset.approximateDouble : 0
         let refStart = max(
             referenceSegment.groupClockStart.approximateDouble,
             Double(span.startFrame) / sourceRate + span.groupClockOffset.approximateDouble
-        )
+        ) - placementOffset
         let refEnd = min(
             referenceSegment.groupClockEnd.approximateDouble,
             Double(span.endFrame) / sourceRate + span.groupClockOffset.approximateDouble
-        )
+        ) - placementOffset
         let raw = proposal.segment
         let a = raw.rateRatio.approximateDouble
         let b = raw.alignedOffset.approximateDouble
         let targetRate = Double(record.target.sourceRate)
         let startFrame = Int64(ceil(max(raw.groupClockStart.approximateDouble, (refStart - b) / a) * targetRate))
         let endFrame = Int64(floor(min(raw.groupClockEnd.approximateDouble, (refEnd - b) / a) * targetRate))
-        guard endFrame - startFrame >= Int64(record.target.sourceRate) * 10 else {
+        let quickCenter = record.windows.first?.groupClockCenter
+        guard record.isQuickMatch
+            ? endFrame > startFrame && quickCenter.map({ (refStart..<refEnd).contains($0 + b) }) == true
+            : endFrame - startFrame >= Int64(record.target.sourceRate) * 10 else {
             var abstained = record
             abstained.proposal = nil
             abstained.abstention = AbstentionRecord(
@@ -708,10 +713,12 @@ public final class AlignmentPipeline: Sendable {
             return abstained
         }
         let referenceRate = referenceSegment.rateRatio.approximateDouble
+        let ratePPM = record.isQuickMatch ? 0 : (referenceRate * a - 1) * 1_000_000
+        let shift = referenceRate * (b + placementOffset) + referenceSegment.alignedOffset.approximateDouble
+            + (record.isQuickMatch ? (referenceRate - 1) * (quickCenter ?? 0) : 0)
         let (rate, offset) = try MapAcceptance.numeric(
             record.target.epoch,
-            ppm: (referenceRate * a - 1) * 1_000_000,
-            offsetSeconds: referenceRate * b + referenceSegment.alignedOffset.approximateDouble
+            ppm: ratePPM, offsetSeconds: shift
         )
         do {
             proposal.segment = try AffineClockSegment(
@@ -1454,6 +1461,8 @@ public final class AlignmentPipeline: Sendable {
                     note: MapAcceptance.extendedNote(note)
                 ))
             )
+        case .acceptProposalOffsetOnly:
+            throw .noCurrentProposal(epoch)
         case let .numeric(ppm, offsetMilliseconds, note):
             guard let range else { throw .noPlaceableSource(epoch) }
             let (rate, offset) = try MapAcceptance.numeric(

@@ -584,6 +584,12 @@ final class ShowWindowState {
 
     // MARK: - Save-status actions
 
+    func saveShow(_ sender: Any?) {
+        guard let document = store.document else { return }
+        explicitSavePending = true
+        document.save(sender)
+    }
+
     func perform(_ action: SaveStatusAction) {
         if let handler = store.document as? DocumentStatusActionHandling, handler.performSaveStatusAction(action, from: window) {
             return

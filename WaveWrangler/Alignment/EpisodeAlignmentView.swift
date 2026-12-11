@@ -95,6 +95,7 @@ struct EpisodeAlignmentContent: View {
                 start: review.bounds.alignedStart, end: review.bounds.alignedEnd)
         }
         .onChange(of: state.saveStatus.state, initial: false) { _, _ in
+            model?.clearAlignmentSaveWarningIfVerified()
             guard let document = state.store.document,
                   document.status.saveStatus.state.isVerifiedOnDisk,
                   document.verifiedModel == state.store.residentModel,
@@ -299,6 +300,7 @@ struct AlignmentWorkspace: View {
 }
 
 struct AlignmentDetailInspector: View {
+    @Bindable var state: ShowWindowState
     @Bindable var model: EpisodeAlignmentModel
 
     var body: some View {
@@ -349,7 +351,8 @@ struct AlignmentDetailInspector: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     if model.canAcceptProposal {
-                    Button("Accept measured interval") { model.acceptProposal() }
+                    Button(model.selectedAnalysis != nil && !model.reviewSteadyDrift
+                           ? "Apply Offset Only" : "Accept measured interval") { model.acceptProposal() }
                         .disabled(!model.canAcceptProposal)
                         .help("Accept only the measured audio interval; unmeasured frames stay unplaced.")
                         .accessibilityIdentifier("alignment.acceptProposal")
@@ -480,6 +483,26 @@ struct AlignmentDetailInspector: View {
             }
             .accessibilityLabel("Alignment workspace")
             .accessibilityIdentifier("ww.inspector.alignment.details")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.needsAlignmentSave {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if case .saving = state.saveStatus.state {
+                            ProgressView("Saving and verifying the show…")
+                                .controlSize(.small)
+                        } else {
+                            Label("Save the show to verify the current alignment before analyzing again.",
+                                  systemImage: "exclamationmark.triangle")
+                            Button("Save and Verify") { state.saveShow(nil) }
+                                .disabled(!state.canEdit)
+                                .accessibilityIdentifier("ww.alignment.saveAndVerify")
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+            }
             .onChange(of: model.requestedAnchorFocus, initial: true) { _, anchor in
                 guard let anchor else { return }
                 scrollProxy.scrollTo("ww.alignment.anchorSection", anchor: .center)

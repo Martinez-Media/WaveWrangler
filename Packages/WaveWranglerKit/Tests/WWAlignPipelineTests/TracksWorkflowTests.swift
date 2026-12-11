@@ -8,6 +8,95 @@ import WWTimeMap
 
 @Suite("Global tracks alignment review", .serialized)
 struct TracksWorkflowTests {
+    @Test func adaptiveOffsetUsesOriginalSpeedAndRefusesDisagreement() throws {
+        let early = SourceTimingSegment(sourceStart: 10, sourceEnd: 15, alignedStart: 10.2, rateRatio: 1)
+        let close = SourceTimingSegment(sourceStart: 30, sourceEnd: 35, alignedStart: 30.24, rateRatio: 1)
+        let distant = SourceTimingSegment(sourceStart: 30, sourceEnd: 35, alignedStart: 30.31, rateRatio: 1)
+        let result = AdaptiveOffsetReview.evaluate([early, close], frames: 2_880_000, rate: 48_000)
+        guard case let .proposed(offset, residual, preview) = result else {
+            Issue.record("Expected a single offset for agreeing measured intervals")
+            return
+        }
+        #expect(abs(offset - 0.22) < 0.000001)
+        #expect(abs(residual - 20) < 0.001)
+        #expect(preview.rateRatio == .one && preview.groupClockEnd.approximateDouble == 60)
+        guard case .inconsistent = AdaptiveOffsetReview.evaluate([early, distant], frames: 2_880_000, rate: 48_000) else {
+            Issue.record("Expected disagreement to refuse an offset")
+            return
+        }
+        #expect(AdaptiveOffsetReview.evaluate([early], frames: 2_880_000, rate: 48_000) == .insufficientEvidence)
+    }
+
+    @Test func quickMatchReadsAnEarlyPrefixAndPlacesAtOriginalSpeed() async throws {
+        let fixture = try await PipelineFixture([
+            .init(name: "Reference", sources: [.init(name: "ref", channels: 1, seconds: 200, signal: .scene(seed: 19))]),
+            .init(name: "Hardware", sources: [.init(name: "hardware", channels: 1, seconds: 200, signal: .scene(seed: 19, offset: 0.2))]),
+        ])
+        let speaker = SpeakerID()
+        fixture.model.episodes[0].speakerAssignments = [
+            .init(speakerID: speaker, primary: .init(sourceID: fixture.id("ref"), statedChannel: nil),
+                  backups: [.init(sourceID: fixture.id("hardware"), statedChannel: nil)]),
+        ]
+        let before = fixture.model
+        let epoch = fixture.epochs[1]
+        let report = try await fixture.pipeline.analyzeSpeaker(
+            model: before, episode: fixture.episodeID, sources: fixture.sources, authorizations: fixture.authorizations,
+            targetEpoch: epoch, speaker: speaker, quickMatch: true)
+        let record = try #require(report.records[epoch])
+        let proposal = try #require(record.proposal, Comment(rawValue: record.abstention?.detail ?? ""))
+        #expect(record.isQuickMatch)
+        #expect(proposal.segment.groupClockStart.approximateDouble < 12)
+        #expect(proposal.segment.rateRatio == .one)
+        #expect(abs(abs(proposal.offsetOnlySeconds) - 0.2) < 0.005)
+        #expect(fixture.content.record(fixture.url("hardware")).decodedFrames < record.target.sourceFrames / 2)
+        #expect(await fixture.coordinator.inputs.acceptedMaps.isEmpty)
+        let accepted = try await fixture.pipeline.accept(
+            model: before, episode: fixture.episodeID, report: report, decisions: [epoch: .acceptProposalOffsetOnly])
+        let mapping = try #require(accepted.map.groups.flatMap(\.epochs).first { $0.epoch == epoch }?.mapping)
+        guard case let .mapped(segments, _) = mapping else {
+            Issue.record("Expected an accepted recorder placement")
+            return
+        }
+
+        let segment = try #require(segments.first)
+        #expect(segment.rateRatio == .one)
+        #expect(segment.groupClockStart == .zero)
+        #expect(segment.groupClockEnd.approximateDouble == 200)
+        #expect(accepted.model.episodes[0].alignment?.acceptedMap?.sourceCorrections == nil)
+        await ConcurrencyTests.expectQuiescent(fixture)
+    }
+
+    @Test func acceptingAdaptiveOffsetDoesNotSaveAFileCorrection() async throws {
+            let fixture = try await PipelineFixture([
+                .init(name: "Reference", sources: [.init(name: "ref", channels: 1, seconds: 48, signal: .scene(seed: 19))]),
+                .init(name: "Hardware", sources: [.init(name: "hardware", channels: 1, seconds: 48, signal: .scene(seed: 19, offset: 0.2))]),
+            ])
+            let speaker = SpeakerID()
+            let reference = fixture.id("ref"), target = fixture.id("hardware")
+            let epoch = fixture.epochs[1]
+            fixture.model.episodes[0].speakerAssignments = [
+                .init(speakerID: speaker, primary: .init(sourceID: reference, statedChannel: nil),
+                      backups: [.init(sourceID: target, statedChannel: nil)]),
+            ]
+            let record = try await fixture.pipeline.analyzeAdaptiveSpeaker(
+                model: fixture.model, episode: fixture.episodeID, sources: fixture.sources,
+                authorizations: fixture.authorizations, targetEpoch: epoch, speaker: speaker,
+                referenceSource: reference, targetSource: target)
+            let accepted = try await fixture.pipeline.acceptAdaptiveOffset(
+                model: fixture.model, episode: fixture.episodeID, record: record,
+                sources: fixture.sources, authorizations: fixture.authorizations)
+            let mapping = try #require(accepted.map.groups.flatMap(\.epochs).first { $0.epoch == epoch }?.mapping)
+            guard case let .mapped(segments, _) = mapping else {
+                Issue.record("Expected an accepted recorder placement")
+                return
+            }
+            #expect(segments.count == 1)
+            #expect(segments.first?.rateRatio == .one)
+            #expect(segments.first?.groupClockEnd.approximateDouble == 48)
+            #expect(accepted.model.episodes[0].alignment?.acceptedMap?.sourceCorrections == nil)
+            #expect(await fixture.coordinator.inputs.acceptedMaps.isEmpty)
+    }
+
     @Test func changingCallDelayAutomaticallyOffersReviewedPlayableFileTiming() async throws {
         let (fixture, speaker) = try await AdaptiveAnalysisTests.fixture(nativeAudio: true, referenceChannels: 1)
         fixture.model.speakers = [Speaker(id: speaker, name: "Shared")]
@@ -375,6 +464,8 @@ struct TracksWorkflowTests {
             return
         }
         #expect(detail.contains("stereo.wav (2 channels)") && detail.contains("Recordings & Speakers"))
+        #expect(detail.contains("turn off Unknown under Channel"))
+        #expect(detail.contains("choose the channel that contains the speaker's voice"))
         #expect(fixture.content.record(fixture.url("stereo")).decodedFrames == 0)
         #expect(fixture.model == before)
         let accepted = try await fixture.pipeline.accept(
@@ -422,7 +513,7 @@ struct TracksWorkflowTests {
             sources: fixture.sources, authorizations: fixture.authorizations)
         let prior = try await fixture.pipeline.accept(model: fixture.model, episode: fixture.episodeID,
             report: initial, decisions: [
-                fixture.epochs[1]: .numeric(ppm: 0, offsetMilliseconds: 200),
+                fixture.epochs[1]: .numeric(ppm: 125, offsetMilliseconds: 200),
                 fixture.epochs[2]: .numeric(ppm: 0, offsetMilliseconds: 400),
             ])
         try await fixture.pipeline.activate(prior)
@@ -441,6 +532,18 @@ struct TracksWorkflowTests {
         #expect(segments == [proposal.segment], "Measured absolute timing stays anchored to the captured reference, not another proposal")
         #expect(accepted.map.reference == prior.map.reference)
         #expect(accepted.map.groups.first { $0.group == fixture.groups[1] }
+            == prior.map.groups.first { $0.group == fixture.groups[1] })
+        let thirdEpoch = fixture.epochs[2]
+        let thirdSpeaker = try #require(prior.model.episodes[0].speakerAssignments.last?.speakerID)
+        let quick = try await fixture.pipeline.analyzeSpeaker(model: prior.model, episode: fixture.episodeID,
+            sources: fixture.sources, authorizations: fixture.authorizations, targetEpoch: thirdEpoch,
+            speaker: thirdSpeaker, quickMatch: true)
+        let quickProposal = try #require(quick.records[thirdEpoch]?.proposal)
+        #expect(quick.references[thirdEpoch]?.source == fixture.id("relay"))
+        #expect(quickProposal.segment.rateRatio == .one, "The relay's drift correction must not be inherited")
+        let offsetOnly = try await fixture.pipeline.accept(model: prior.model, episode: fixture.episodeID,
+            report: quick, decisions: [thirdEpoch: .acceptProposalOffsetOnly])
+        #expect(offsetOnly.map.groups.first { $0.group == fixture.groups[1] }
             == prior.map.groups.first { $0.group == fixture.groups[1] })
     }
 }

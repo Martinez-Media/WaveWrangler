@@ -111,6 +111,7 @@ struct AnalysisUnit: Sendable {
     var targetChannel: Int?
     var referenceMapDigest: String?
     var automatic = false
+    var quickMatch = false
 
     var targetOccurrence: SourceOccurrenceID { alignmentOccurrenceID(for: target.id) }
 
@@ -118,11 +119,12 @@ struct AnalysisUnit: Sendable {
     /// different epoch re-keys the analysis.
     var recipe: RecipeReference {
         RecipeReference(
-            name: configuration.analysisRecipeName(estimator: automatic ? AutomaticAnalysis.estimatorIdentifier : AlignmentAssetKinds.estimatorIdentifier)
+            name: configuration.analysisRecipeName(estimator: quickMatch ? EpochAnalysisRecord.quickMatchEstimator
+                : automatic ? AutomaticAnalysis.estimatorIdentifier : AlignmentAssetKinds.estimatorIdentifier)
                 + "[ref=\(referenceChoice.group)/\(referenceChoice.epoch)/\(reference.id);"
                 + "channels=\(referenceChannel.map(String.init) ?? "mix"),\(targetChannel.map(String.init) ?? "mix");"
                 + "map=\(referenceMapDigest ?? "origin")]"
-                + (automatic ? AutomaticAnalysis.recipe : ""),
+                + (quickMatch ? "[prefix=60s;coarse=12s;fine=4s;rate=1]" : automatic ? AutomaticAnalysis.recipe : ""),
             revision: 2
         )
     }

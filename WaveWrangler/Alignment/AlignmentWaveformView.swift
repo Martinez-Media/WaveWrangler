@@ -348,6 +348,15 @@ struct AlignmentWaveformView: View {
     private var trackViewport: some View {
         ScrollViewReader { proxy in
                 ScrollView { trackContent }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showsMatchReview, visibleTracks.contains(where: { $0.id == model.selectedWaveformSource }) {
+                        ScrollView { matchReview.padding(8) }
+                            .frame(maxHeight: max(80, min(260, trackViewportHeight * 0.4)))
+                            .background(.bar)
+                            .overlay(alignment: .top) { Divider() }
+                            .accessibilityIdentifier("alignment.matchReview")
+                    }
+                }
                 .onGeometryChange(for: Double.self) { $0.size.height } action: {
                     trackViewportHeight = $0
                 }
@@ -623,9 +632,6 @@ struct AlignmentWaveformView: View {
             )) { speakerGroup in
                 speakerOverlay(speakerGroup)
             }
-            if showsMatchReview, visibleTracks.contains(where: { $0.id == model.selectedWaveformSource }) {
-                matchReview
-            }
             ForEach(visibleTracks) { track in
                 transcriptStrip(for: track)
                 if let error = model.waveformProjectionErrors[track.id] {
@@ -828,9 +834,6 @@ struct AlignmentWaveformView: View {
         VStack(alignment: .leading, spacing: 8) {
             laneContent(track, speaker: speaker)
             transcriptStrip(for: track, speaker: speaker)
-            if showsMatchReview, model.selectedWaveformSource == track.id {
-                matchReview
-            }
         }
         .zIndex(hasActiveSelection(in: [track]) ? 1 : 0)
         .id(ScrollTarget.source(track.id, speaker))
@@ -1230,31 +1233,19 @@ struct AlignmentWaveformView: View {
                     .accessibilityIdentifier("alignment.waveforms.referenceStatus.\(track.id)")
             }
             let options = model.matchOptions(for: track)
-            if !options.isEmpty, model.selectedWaveformSource == track.id {
-                Menu("Adaptive review…") {
-                    ForEach(options, id: \.self) { option in
-                        Button("\(model.speakerName(option.speaker)): \(model.speakerMatchDescription(option, fileLocal: true))") {
-                            model.analyzeAdaptively(track, with: option)
-                        }
-                    }
-                }
-                .disabled(model.isWorking)
-                .help("Measure changing audio delay within this file. Review and explicitly accept supported timing before pitch-preserving playback or saved timing changes.")
-                .accessibilityIdentifier("alignment.waveforms.adaptive.\(track.id)")
-            }
             if options.count == 1, let option = options.first {
-                Button(model.isWorking && model.selectedWaveformSource == track.id ? "Analyzing…" : "Align…") {
-                    model.align(track, with: option)
+                Button(model.isWorking && model.selectedWaveformSource == track.id ? "Analyzing…" : "Quick Match…") {
+                    model.align(track, with: option, quickMatch: true)
                 }
                 .disabled(model.isWorking)
-                .help("Compare \(model.speakerName(option.speaker)) with \(model.speakerMatchDescription(option))")
-                .accessibilityLabel("Align \(track.name) using \(model.speakerName(option.speaker))")
+                .help("Find an early match at original speed. \(model.speakerMatchDescription(option))")
+                .accessibilityLabel("Quick Match \(track.name) using \(model.speakerName(option.speaker))")
                 .accessibilityIdentifier("alignment.waveforms.align.\(track.id)")
             } else if options.count > 1 {
-                Menu("Align…") {
+                Menu("Quick Match…") {
                     ForEach(options, id: \.self) { option in
                         Button("\(model.speakerName(option.speaker)): \(model.speakerMatchDescription(option))") {
-                            model.align(track, with: option)
+                            model.align(track, with: option, quickMatch: true)
                         }
                     }
                 }
@@ -1274,6 +1265,21 @@ struct AlignmentWaveformView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("alignment.waveforms.noMatch.\(track.id)")
             }
+            if !options.isEmpty, model.selectedWaveformSource == track.id {
+                Menu("Deeper Review…") {
+                    ForEach(options, id: \.self) { option in
+                        let match = "\(model.speakerName(option.speaker)): \(model.speakerMatchDescription(option))"
+                        Menu(match) {
+                            Button("Review Offset and Steady Drift") { model.align(track, with: option) }
+                            Button("Find Offset with Adaptive Analysis") { model.analyzeAdaptively(track, with: option, offsetOnly: true) }
+                            Button("Review Adaptive Timing for This File") { model.analyzeAdaptively(track, with: option) }
+                        }
+                    }
+                }
+                .disabled(model.isWorking)
+                .help("Search farther for a single offset and rate, or measure changing delay for this file. Nothing is applied automatically.")
+                .accessibilityIdentifier("alignment.waveforms.adaptive.\(track.id)")
+            }
         }
     }
 
@@ -1284,7 +1290,7 @@ struct AlignmentWaveformView: View {
                 duration: model.waveformDurationSeconds, size: size, projection: model.presentationTimeline)
                 .equatable()
         }
-        if showProposedAlignment, let record = model.currentAdaptiveAnalysis {
+        if showProposedAlignment, !model.reviewsAdaptiveOffset, let record = model.currentAdaptiveAnalysis {
             ForEach(AlignmentWaveformProjection.adaptiveMarkers(
                 track: track, record: record, includeEstimated: true)) { marker in
                 let position = x(model.presentationTimeline.editedTime(forAlignedTime: marker.alignedSeconds), width: size.width)
@@ -1341,14 +1347,16 @@ struct AlignmentWaveformView: View {
     }
 
     private var showsMatchReview: Bool {
-        model.isAnalyzingAdaptively || model.currentAdaptiveAnalysis != nil
+        model.isAnalyzingSpeakerMatch || model.currentAdaptiveAnalysis != nil
             || model.selectedWaveformSource.flatMap { model.adaptiveCorrection(for: $0) } != nil
             || model.selectedAnalysis != nil || model.selectedAnalysisState != nil || model.lastError != nil
             || (model.staleAcceptedTiming && model.hasAcceptedRevision)
     }
 
     private var matchReview: some View {
-        GroupBox(model.currentAdaptiveAnalysis == nil && !model.isAnalyzingAdaptively
+        GroupBox(model.reviewsAdaptiveOffset && (model.isAnalyzingAdaptively || model.currentAdaptiveAnalysis != nil)
+                 ? "Adaptive analysis · offset only"
+                 : model.currentAdaptiveAnalysis == nil && !model.isAnalyzingAdaptively
                  && model.selectedWaveformSource.flatMap { model.adaptiveCorrection(for: $0) } == nil
                  ? "Automatic alignment · review before applying" : "Adaptive audio timing · review before applying") {
             VStack(alignment: .leading, spacing: 8) {
@@ -1363,6 +1371,30 @@ struct AlignmentWaveformView: View {
                     Text(model.message).font(.caption).foregroundStyle(.secondary)
                     Button("Cancel adaptive review") { model.cancelAdaptiveAnalysis() }
                         .accessibilityIdentifier("alignment.adaptive.cancel")
+                } else if model.isAnalyzingSpeakerMatch {
+                    ProgressView(model.message)
+                        .controlSize(.small)
+                    Button("Cancel Analysis") { model.cancelAdaptiveAnalysis() }
+                } else if let review = model.currentAdaptiveOffsetReview {
+                    switch review {
+                    case let .proposed(offset, deviation, _):
+                        Toggle("Show proposed offset", isOn: Binding(
+                            get: { showProposedAlignment }, set: { showProposedAlignment = $0 }))
+                            .toggleStyle(.checkbox)
+                        Text("\(AlignmentPresentation.offsetLabel(offset * 1000)) at original speed. Measured placements differ from this offset by up to \(deviation.formatted(.number.precision(.fractionLength(1)))) ms. Unmeasured audio was not verified.")
+                            .font(.caption)
+                        Text("This moves the recorder segment as a unit. It does not apply any variable timing or change the original recording.")
+                            .font(.caption)
+                        Button("Apply Offset Only") { model.applyAdaptiveOffset() }
+                            .disabled(model.isWorking)
+                            .accessibilityIdentifier("alignment.adaptive.applyOffset")
+                    case let .inconsistent(spread):
+                        Label("Measured passages need offsets \(spread.formatted(.number.precision(.fractionLength(1)))) ms apart. A single offset was not proposed.", systemImage: "exclamationmark.triangle")
+                    case .insufficientEvidence:
+                        Label("Not enough independently measured audio to propose one offset.", systemImage: "exclamationmark.triangle")
+                    }
+                    Button("Review Adaptive Timing for This File") { model.reviewDeeper(adaptive: true) }
+                        .disabled(model.isWorking)
                 } else if let adaptive = model.currentAdaptiveAnalysis {
                     Toggle("Show proposed adaptive timing", isOn: Binding(
                         get: { showProposedAlignment }, set: { showProposedAlignment = $0 }))
@@ -1452,8 +1484,19 @@ struct AlignmentWaveformView: View {
                             .accessibilityIdentifier("alignment.auto.showGhost")
                         Text("Dashed teal is the proposal; solid waveforms keep their current timing. Preview only, not played.")
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("Proposed for \(model.selectedRow?.epochLabel ?? "selected recording segment"): \(AlignmentPresentation.offsetLabel(proposal.segment.alignedOffset.approximateDouble * 1_000)); \(AlignmentPresentation.rateLabel(proposal.ppm)).")
+                        if !analysis.isQuickMatch {
+                            Picker("Timing to apply", selection: $model.reviewSteadyDrift) {
+                                Text("Offset only (original speed)").tag(false)
+                                Text("Steady drift correction").tag(true)
+                            }
+                            .pickerStyle(.menu)
+                        }
+                        Text("Proposed for \(model.selectedRow?.groupName ?? "selected recorder"): \(AlignmentPresentation.offsetLabel((model.reviewSteadyDrift ? proposal.segment.alignedOffset.approximateDouble : proposal.offsetOnlySeconds) * 1_000)); \(AlignmentPresentation.rateLabel(model.reviewSteadyDrift ? proposal.ppm : 0)).")
                             .accessibilityIdentifier("alignment.auto.timing")
+                        if analysis.isQuickMatch {
+                            Text("One early shared passage matched. Later timing was not verified.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
                         Text("Measured source interval \(AlignmentPresentation.formatTime(proposal.segment.groupClockStart.approximateDouble))–\(AlignmentPresentation.formatTime(proposal.segment.groupClockEnd.approximateDouble)); \(analysis.coverage.eligibleCount)/\(analysis.coverage.windowCount) windows, peak \(proposal.provenance.evidenceScore.map { String(format: "%.3f", $0) } ?? "unavailable"), residual p95 \(String(format: "%.3f", proposal.acousticResidualP95Milliseconds)) ms. These are evidence measures, not a probability or clock proof.")
                             .font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("alignment.auto.evidence")
@@ -1466,28 +1509,41 @@ struct AlignmentWaveformView: View {
                              : "Accept to retain evidence markers at the first and last reliable windows. They do not approve recorder clock accuracy.")
                             .font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("alignment.auto.anchorEvidence")
+                        }
                         HStack {
-                            Button("Accept measured interval") { model.acceptProposal() }
+                            Button(model.reviewSteadyDrift ? "Accept measured interval" : "Apply Offset Only") { model.acceptProposal() }
                                 .disabled(!model.canAcceptProposal)
                                 .accessibilityIdentifier("alignment.auto.accept")
-                            if model.proposalNeedsExtension {
+                            if model.reviewSteadyDrift && model.proposalNeedsExtension {
                                 Button("Extend to whole recording segment…") { confirmingExtension = true }
                                     .disabled(!model.canAcceptProposal)
                                     .accessibilityIdentifier("alignment.auto.extend")
                             }
                         }
-                        Text(model.proposalNeedsExtension
+                        Text(!model.reviewSteadyDrift
+                             ? "This moves the whole recording segment at original speed. Original recordings are unchanged."
+                             : model.proposalNeedsExtension
                              ? "Only measured frames align automatically. The rest stays unplaced unless you explicitly extend this rate and offset beyond the measured audio."
                              : "Accepting maps only the measured recording segment; restarted recording segments and gaps remain separate.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let abstention = analysis.abstention {
                         Label("No reliable match: \(abstention.detail)", systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("alignment.auto.abstention")
-                        Text(analysis.fingerprintSeconds != nil
+                        Text(analysis.isQuickMatch
+                             ? "Try Deeper Review to look beyond the beginning, or check the assigned speaker channels."
+                             : analysis.fingerprintSeconds != nil
                              ? "No automatic timing was applied. Whole-track search does not require an anchor or initial placement. Check the shared speaker channels or try another shared speaker; anchors remain an optional manual fallback."
                              : "No automatic timing was applied. Check the shared speaker channels, try a closer initial placement, or add anchors. Weak or ambiguous matches alone do not establish a recorder restart.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    Menu("Deeper Review…") {
+                        if analysis.isQuickMatch {
+                            Button("Review Offset and Steady Drift") { model.reviewDeeper(adaptive: false) }
+                        }
+                        Button("Find Offset with Adaptive Analysis") { model.reviewDeeper(adaptive: true, offsetOnly: true) }
+                        Button("Review Adaptive Timing for This File") { model.reviewDeeper(adaptive: true) }
+                    }
+                    .disabled(model.isWorking)
                 } else if let state = model.selectedAnalysisState {
                     let copy = AlignmentPresentation.copy(for: state.status)
                     Label("\(copy.heading): \(copy.evidence)",

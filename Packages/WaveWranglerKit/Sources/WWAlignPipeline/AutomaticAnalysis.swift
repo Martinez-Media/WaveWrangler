@@ -25,8 +25,11 @@ enum AutomaticAnalysis {
             // Both feature indexes, cached binary payloads, reusable reference spectra, candidate FFTs,
             // all sparse fine buffers and multichannel gateway chunks remain inside this single admission.
             let fineBytes = 48 * 10 * maximumRate * 4 + 10 * maximumRate * 32 + chunks
-            let record = try await environment.gate.withAdmission(bytes: fineBytes + (160 << 20)) {
-                try await analyze(unit: unit, environment: environment)
+            let quickReferenceSeconds = 61 + max(0, unit.configuration.searchCenterSeconds) + unit.configuration.searchDeviationSeconds
+            let quickBytes = (quickReferenceSeconds + 60) * maximumRate * 8 + chunks + (32 << 20)
+            let record = try await environment.gate.withAdmission(bytes: unit.quickMatch ? quickBytes : fineBytes + (160 << 20)) {
+                if unit.quickMatch { return try await quickMatch(unit: unit, environment: environment) }
+                return try await analyze(unit: unit, environment: environment)
             }
             return try EpochAnalysisRecord.encode(record)
         } catch let error as AlignEstimateError {
@@ -34,6 +37,68 @@ enum AutomaticAnalysis {
         } catch let error as TimeMapError {
             throw .estimator(.timeMap(error))
         } catch { throw workFailure(error) }
+    }
+
+    private static func quickMatch(unit: AnalysisUnit, environment: PipelineEnvironment) async throws -> EpochAnalysisRecord {
+        let targetRange = frames(0, 60, facts: unit.targetFacts)
+        let referenceRange = frames(0, 60 + max(0, unit.search.centerOffsetSeconds)
+                                    + unit.search.maximumDeviationSeconds + 1, facts: unit.referenceFacts)
+        let reference = try unit.participant(
+            unit.referenceChoice.group, unit.referenceChoice.epoch, unit.reference, unit.referenceFacts, range: referenceRange
+        )
+        let target = try unit.participant(unit.targetGroup, unit.targetEpoch, unit.target, unit.targetFacts, range: targetRange)
+        var record = EpochAnalysisRecord(recipe: unit.recipe.name, reference: reference, target: target,
+            search: unit.search, abstention: .insufficientCoverage,
+            detail: "No reliable early match was found. Check the speaker channels, or choose Deeper Review.")
+        record.estimator = EpochAnalysisRecord.quickMatchEstimator
+        let targetSeconds = Double(targetRange.count) / Double(target.sourceRate)
+        guard targetSeconds >= 4, referenceRange.count >= reference.sourceRate * 4 else { return record }
+        let targetSamples = try await buffers(unit.target, facts: unit.targetFacts, ranges: [targetRange],
+            channel: unit.targetChannel, minimumRate: unit.configuration.minimumAnalysisRate, decoder: environment.decoder)[0]
+        let referenceSamples = try await buffers(unit.reference, facts: unit.referenceFacts, ranges: [referenceRange],
+            channel: unit.referenceChannel, minimumRate: unit.configuration.minimumAnalysisRate, decoder: environment.decoder)[0]
+        let referenceTrack = try unit.track(samples: referenceSamples, participant: reference)
+
+        func excerpt(_ samples: [Float], participant: AnalysisParticipant, start: Double, end: Double) throws -> EstimatorTrack? {
+            let rate = Double(participant.analysisRate)
+            let first = min(samples.count, Int((max(0, start) * rate).rounded(.up)))
+            let last = min(samples.count, Int((max(0, end) * rate).rounded(.down)))
+            guard last > first else { return nil }
+            var part = participant
+            part.excerptStartFrame = Int64(first) * Int64(participant.sourceRate / participant.analysisRate)
+            return try unit.track(samples: Array(samples[first..<last]), participant: part)
+        }
+        for start in stride(from: 0.0, through: targetSeconds - 4, by: 12) {
+            try Task.checkCancellation()
+            guard let coarseTarget = try excerpt(targetSamples, participant: target, start: start, end: start + 12),
+                  let seed = try AutomaticAlignment.coarse(reference: referenceTrack, target: coarseTarget,
+                                                           search: unit.search).offsetSeconds else { continue }
+            for passage in stride(from: start, through: min(start + 8, targetSeconds - 4), by: 4) {
+                guard let fineTarget = try excerpt(targetSamples, participant: target, start: passage, end: passage + 4),
+                      let fineReference = try excerpt(referenceSamples, participant: reference,
+                          start: passage + seed - 0.4, end: passage + seed + 4.4) else { continue }
+                let attempts = try AutomaticAlignment.measure(reference: fineReference, target: fineTarget,
+                    station: 0, predictedOffset: seed, deviation: 0.35)
+                guard let match = attempts.first(where: { $0.status == "eligible" && $0.nccScore >= 0.6 }),
+                      let shift = match.offsetSeconds else { continue }
+                let range = frames(match.targetCenter - 1, match.targetCenter + 1, facts: unit.targetFacts)
+                let (_, offset) = try MapAcceptance.numeric(unit.targetEpoch, ppm: 0, offsetSeconds: shift)
+                let segment = try AffineClockSegment(
+                    groupClockStart: ExactRational(range.lowerBound, Int64(target.sourceRate)),
+                    groupClockEnd: ExactRational(range.upperBound, Int64(target.sourceRate)),
+                    rateRatio: .one, alignedOffset: offset)
+                record.proposal = ProposalRecord(segment: segment, ppm: 0, offsetAtCenterSeconds: shift,
+                    acousticResidualP95Milliseconds: 0, acousticResidualMaxMilliseconds: 0,
+                    provenance: try AcousticConsistencyProposal(estimator: record.estimator, evidenceScore: match.nccScore))
+                record.abstention = nil
+                record.windows = [EpochAnalysisRecord.window(match)]
+                record.coverage = CoverageRecord(declaredStart: passage, declaredEnd: passage + 4,
+                    windowCount: attempts.count, eligibleCount: 1,
+                    eligibleWindowFraction: 1 / Double(attempts.count), eligibleSpanFraction: 0)
+                return record
+            }
+        }
+        return record
     }
 
     private static func analyze(unit: AnalysisUnit, environment: PipelineEnvironment) async throws -> EpochAnalysisRecord {

@@ -93,6 +93,7 @@ struct TracksWorkflowHostedTests {
         undo.beginUndoGrouping()
         f.model.resetAlignment(expecting: before)
         undo.endUndoGrouping()
+        #expect(f.model.needsAlignmentSave)
         #expect(!f.model.canResetAlignment && !f.model.hasAcceptedRevision)
         #expect(!f.model.hasAnalysis && !f.model.tracksReviewPresented && f.model.currentAdaptiveAnalysis == nil)
         #expect(f.model.tracksReviewRows.isEmpty && f.model.tracksReviewProposals.isEmpty)
@@ -101,6 +102,7 @@ struct TracksWorkflowHostedTests {
         let reset = f.document.store.residentModel
         try await wait { f.document.verifiedModel == reset && !f.model.isLoadingWaveforms
             && f.model.waveformMap == nil && !f.model.waveformTracks.isEmpty }
+        #expect(!f.model.needsAlignmentSave)
         #expect(f.model.lastError == nil, "\(f.model.lastError ?? "")")
         #expect(f.model.listening.playback == listening)
         #expect(await f.runtime.coordinator.inputs.acceptedMaps[f.model.episodeID] == nil)
@@ -317,7 +319,7 @@ struct TracksWorkflowHostedTests {
                 "Original \(original), requested \(expanded), actual \(actual), \(limits); frame \(sheet.frame), screen \(String(describing: sheet.screen?.visibleFrame))")
     }
 
-    @Test func changingCallDelayAutomaticallyReviewsAndSavesAdaptiveTimingWithUndoRedo() async throws {
+    @Test func changingCallDelayOffersOptInAdaptiveReviewAndSavesWithUndoRedo() async throws {
         let f = try await AlignmentWaveformRetentionHostedTests().fixture(
             cleanupPrimaries: 1, durationSeconds: 96, targetStepSeconds: 0.02
         )
@@ -328,6 +330,10 @@ struct TracksWorkflowHostedTests {
         f.model.selectWaveform(target)
         f.model.selectedMatchOption = nil
         f.model.analyze()
+        try await wait(seconds: 90) { !f.model.isWorking }
+        #expect(f.model.currentAdaptiveAnalysis == nil)
+        let pair = try #require(f.model.matchOptions(for: target).first)
+        f.model.analyzeAdaptively(target, with: pair)
         try await wait(seconds: 90) { !f.model.isWorking }
         let individual = try #require(f.model.currentAdaptiveAnalysis, "\(f.model.lastError ?? f.model.message)")
         #expect(!individual.timing.regions.isEmpty && individual.target.source == f.target)

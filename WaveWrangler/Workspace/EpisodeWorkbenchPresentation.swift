@@ -86,7 +86,7 @@ struct EpisodeWorkbenchContent: View {
         if content == .recordings, let episode = state.selectedEpisode {
             SetupContainerView(state: state, episode: episode)
         } else if content == .alignment, let model = state.alignmentModel {
-            AlignmentDetailInspector(model: model)
+            AlignmentDetailInspector(state: state, model: model)
                 .disabled(TrackProcessingOperation.current(alignment: model, cleanup: state.cleanupModel) != nil)
         } else {
             ContentUnavailableView("Preparing workspace", systemImage: content.symbol,

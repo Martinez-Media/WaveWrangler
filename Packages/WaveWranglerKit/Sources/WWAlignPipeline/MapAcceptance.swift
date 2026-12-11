@@ -66,6 +66,8 @@ public enum EpochMapDecision: Sendable, Hashable {
     /// Explicitly extend the current proposal's rate and offset over the whole epoch: a separate manual
     /// decision, recorded as `manual(.acceptedAcousticProposal)` with a note saying it was extended.
     case extendProposalToEpoch(note: String = "")
+    /// Keep the proposal's early alignment point but place the epoch at original speed.
+    case acceptProposalOffsetOnly
     /// Rate correction in ppm (quantized to 1 ppb) and offset in milliseconds (quantized to 1 ns).
     case numeric(ppm: Double, offsetMilliseconds: Double, note: String = "")
     /// At least two anchors; fitted by least squares, quantized like numeric entry.
@@ -382,6 +384,14 @@ enum MapAcceptance {
             offset = proposal.segment.alignedOffset
             basis = .acceptedAcousticProposal
             note = Self.extendedNote(text)
+        case .acceptProposalOffsetOnly:
+            guard let analysis, let proposal = analysis.proposal else { throw .noCurrentProposal(epoch) }
+            guard isCurrent(analysis, epoch: epoch, reference: analysisReference, facts: facts) else { throw .proposalNotCurrent(epoch) }
+            (rate, offset) = try numeric(epoch, ppm: 0, offsetSeconds: proposal.offsetOnlySeconds)
+            basis = .acceptedAcousticProposal
+            note = analysis.isQuickMatch
+                ? "Quick Match: one early shared passage; offset only at original speed. Later timing was not verified."
+                : "Offset only at original speed, using the beginning of the measured interval."
         case let .numeric(ppm, offsetMilliseconds, text):
             (rate, offset) = try numeric(epoch, ppm: ppm, offsetSeconds: offsetMilliseconds / 1000)
             basis = .numericEntry

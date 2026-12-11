@@ -125,9 +125,7 @@ final class CommandRouter: NSObject, NSMenuItemValidation {
     /// File › Save (⌘S). Always available for a writable show, also with Autosave On (ST-14 disables it
     /// in read-only states). Records the explicit save so "Saved" is announced afterwards (states §7).
     @objc func saveShow(_ sender: Any?) {
-        guard let state = activeDocumentState, let document = state.store.document else { return }
-        state.explicitSavePending = true
-        document.save(sender)
+        activeDocumentState?.saveShow(sender)
     }
 
     @objc func duplicateShow(_ sender: Any?) { activeDocumentState?.store.document?.duplicate(sender) }

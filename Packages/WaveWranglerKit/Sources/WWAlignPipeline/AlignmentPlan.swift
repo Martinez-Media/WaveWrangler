@@ -255,7 +255,7 @@ enum AlignmentPlanner {
             }
         }
         if !unresolved.isEmpty {
-            return "Choose the speaker's channel for \(unresolved.joined(separator: ", ")) in Recordings & Speakers, then run Align Tracks again. Verified mono files use their only channel automatically; multichannel files require a choice."
+            return "Channel selection needs attention: \(unresolved.joined(separator: ", ")). In Recordings & Speakers, select the listed recording. For a multichannel file, turn off Unknown under Channel if it is checked, then choose the channel that contains the speaker's voice. Verified mono files use their only channel automatically. If the matching recording is on another recorder that is not yet aligned, accept that recorder's timing first. Then run Align Tracks again."
         }
         return "This speaker has no eligible recording with timing in the selected reference timeline. Check recording access in Recordings & Speakers. If another recorder connects this speaker to the reference, accept that recorder's timing first, then run Align Tracks again."
     }

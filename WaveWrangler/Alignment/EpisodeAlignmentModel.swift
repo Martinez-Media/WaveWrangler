@@ -59,6 +59,7 @@ final class EpisodeAlignmentModel {
     private(set) var adaptiveProgress = 0.0
     private var isMeasuringAdaptiveTiming = false
     var isAnalyzingAdaptively: Bool { isWorking && adaptiveTask != nil && isMeasuringAdaptiveTiming }
+    var isAnalyzingSpeakerMatch: Bool { isWorking && adaptiveTask != nil }
     var trackProcessingOperation: TrackProcessingOperation? {
         if isWorking {
             if tracksAnalysisTask != nil {
@@ -142,7 +143,13 @@ final class EpisodeAlignmentModel {
         return record
     }
     var hasWaveformProposal: Bool {
-        currentAdaptiveAnalysis.map { !$0.timing.regions.isEmpty } ?? canAcceptProposal
+        if case .proposed = currentAdaptiveOffsetReview { return true }
+        if reviewsAdaptiveOffset, currentAdaptiveAnalysis != nil { return false }
+        return currentAdaptiveAnalysis.map { !$0.timing.regions.isEmpty } ?? canAcceptProposal
+    }
+    private(set) var reviewsAdaptiveOffset = false
+    var currentAdaptiveOffsetReview: AdaptiveOffsetReview? {
+        reviewsAdaptiveOffset ? currentAdaptiveAnalysis?.offsetReview : nil
     }
     private(set) var analysisStates: [RecordingEpochID: EpochAlignmentState] = [:]
     private(set) var speakerMatches: [RecordingEpochID: [SpeakerMatchOption]] = [:]
@@ -423,13 +430,15 @@ final class EpisodeAlignmentModel {
     func waveformProposalInput(for track: AlignmentWaveformTrack) -> AlignmentWaveformProjection.ProposalInput? {
         let complete = waveformOverviewTracks.first { $0.id == track.id }
         let tracks = complete.map { [$0] } ?? waveformCache.tracks.filter { $0.id == track.id }
-        let adaptive = currentAdaptiveAnalysis
-        guard adaptive != nil || canAcceptProposal else { return nil }
+        let adaptive = reviewsAdaptiveOffset ? nil : currentAdaptiveAnalysis
+        var segment = reviewedProposalSegment
+        if case let .proposed(_, _, preview) = currentAdaptiveOffsetReview { segment = preview }
+        guard adaptive != nil || segment != nil else { return nil }
         return AlignmentWaveformProjection.ProposalInput(
             source: track.id, tilesVersion: waveformTilesVersion, overviewVersion: waveformOverviewSnapshotID,
             modelGeneration: document?.store.modelGeneration, tracks: tracks, map: loadedWaveformMap,
             adaptive: adaptive, group: selectedRow?.groupID, epoch: selectedRow?.epochID,
-            segment: selectedAnalysis?.proposal?.segment, cuts: cutTimeline, projection: presentationTimeline,
+            segment: segment, cuts: cutTimeline, projection: presentationTimeline,
             includeEstimated: true)
     }
 
@@ -539,6 +548,23 @@ final class EpisodeAlignmentModel {
     var selectedAnalysisState: EpochAlignmentState? {
         guard let selection else { return nil }
         return analysisStates[selection]
+    }
+
+    var reviewSteadyDrift = false
+
+    var reviewedProposalSegment: AffineClockSegment? {
+        guard let proposal = selectedAnalysis?.proposal else { return nil }
+        return reviewSteadyDrift ? proposal.segment : proposal.offsetOnlyPreview
+    }
+
+    func reviewDeeper(adaptive: Bool, offsetOnly: Bool = false) {
+        guard let source = selectedWaveformSource, let pair = selectedMatchOption,
+              let track = waveformTracks.first(where: { $0.id == source }) else { return }
+        if adaptive {
+            analyzeAdaptively(track, with: pair, offsetOnly: offsetOnly)
+        } else {
+            analyze()
+        }
     }
 
     var canAcceptProposal: Bool {
@@ -727,17 +753,18 @@ final class EpisodeAlignmentModel {
         message = timingReferenceSelection.detail
     }
 
-    func align(_ track: AlignmentWaveformTrack, with option: SpeakerMatchOption) {
+    func align(_ track: AlignmentWaveformTrack, with option: SpeakerMatchOption, quickMatch: Bool = false) {
         guard !isWorking else { return }
         guard matchOptions(for: track).contains(option) else {
-            message = "Speaker assignments or accepted timing changed. Choose a current pair and try again."
+            selectWaveform(track)
+            lastError = "Speaker assignments or accepted timing changed. Choose a current pair and try again."
             load()
             return
         }
         selectWaveform(track)
         selectedMatchSpeaker = option.speaker
         selectedMatchOption = option
-        analyze()
+        analyze(quickMatch: quickMatch)
     }
     func speakerMatchDescription(_ option: SpeakerMatchOption, fileLocal: Bool = false) -> String {
         guard let episode = document?.store.residentModel.episode(episodeID),
@@ -1110,6 +1137,19 @@ final class EpisodeAlignmentModel {
         return true
     }
 
+    private static let alignmentSaveRequired = "Save the show before running Align Tracks again. Use Save and Verify in the Alignment pane."
+
+    var needsAlignmentSave: Bool {
+        guard let document else { return false }
+        return !timingIsVerified(document.store.residentModel)
+    }
+
+    func clearAlignmentSaveWarningIfVerified() {
+        if !needsAlignmentSave, lastError == Self.alignmentSaveRequired {
+            lastError = nil
+        }
+    }
+
     private func timingIsVerified(_ model: ShowDocumentModel) -> Bool {
         let alignment = model.episode(episodeID)?.alignment
         if !pendingResetVerification, alignment?.acceptedRevision == nil, alignment?.maps.isEmpty != false {
@@ -1140,6 +1180,7 @@ final class EpisodeAlignmentModel {
             selectedMatchOption = nil
             selectedMatchSpeaker = nil
             analysisStates = [:]
+            lastError = nil
             resetWaveformTiming()
             stopAudition()
         }
@@ -2910,7 +2951,7 @@ final class EpisodeAlignmentModel {
         guard let document, !isWorking, pendingWaveformMove == nil else { return }
         let snapshot = document.store.residentModel
         guard timingIsVerified(snapshot) else {
-            lastError = "Save and verify current accepted alignment before analyzing replacement timing."
+            lastError = Self.alignmentSaveRequired
             return
         }
         isWorking = true
@@ -3076,23 +3117,27 @@ final class EpisodeAlignmentModel {
         }
     }
 
-    func analyze() {
+    func analyze(quickMatch: Bool = false) {
         guard let document, !isWorking else { return }
-        guard let episode = document.store.residentModel.episode(episodeID), let group = selectedRow?.groupID,
-              !episode.positionIsLocked(group) else {
-            message = "Unlock this recorder's position before running alignment. Navigation and listening remain available."
+        guard let episode = document.store.residentModel.episode(episodeID), let group = selectedRow?.groupID else {
+            lastError = "Select a recording segment before running alignment."
+            return
+        }
+        guard !episode.positionIsLocked(group) else {
+            lastError = "Unlock this recorder's position before running alignment."
             return
         }
         guard !pendingResetVerification || timingIsVerified(document.store.residentModel) else {
-            message = "Save verification must finish before analyzing the fresh timeline."
+            lastError = "Save verification must finish before analyzing the fresh timeline."
             return
         }
         guard let epoch = selection,
               let pair = selectedMatchOption ?? selectedSpeakerPairs.first else {
-            message = "Select a recording segment with the same identified speaker on an already aligned recorder. State the speaker's channels in Setup, or place this recording segment manually."
+            lastError = "Select a recording segment with the same identified speaker on an already aligned recorder. State the speaker's channels in Setup, or place this recording segment manually."
             return
         }
         isWorking = true
+        reviewSteadyDrift = false
         adaptiveAnalysis = nil
         adaptiveEpisode = nil
         adaptivePair = nil
@@ -3103,7 +3148,9 @@ final class EpisodeAlignmentModel {
         analysisStates = [:]
         analysisSourceEndByEpoch = [:]
         analyzedInputs = nil
-        message = "Indexing full speaker recordings and matching passages… The first scan can take a while; unchanged fingerprints are cached."
+        message = quickMatch
+            ? "Looking for an early shared sound. Only an offset will be proposed; nothing will be applied."
+            : "Indexing full speaker recordings and matching passages… The first scan can take a while; unchanged fingerprints are cached."
         let model = document.store.residentModel
         isMeasuringAdaptiveTiming = false
         adaptiveTask = Task {
@@ -3116,34 +3163,23 @@ final class EpisodeAlignmentModel {
             do {
                 let report = try await runtime.analyzeSpeaker(
                     model: model, episode: episodeID, targetEpoch: epoch, speaker: pair.speaker,
-                    referenceSource: pair.reference.source, targetSource: pair.target
+                    referenceSource: pair.reference.source, targetSource: pair.target, quickMatch: quickMatch
                 )
-                var adaptive: AdaptiveAnalysisRecord?
-                if report.records[epoch]?.needsAdaptiveTiming == true {
-                    isMeasuringAdaptiveTiming = true
-                    message = "A single offset/rate does not fit. Measuring local timing for adaptive review; nothing will be applied."
-                    adaptive = try await runtime.analyzeAdaptiveSpeaker(
-                        model: model, episode: episodeID, targetEpoch: epoch, pair: pair
-                    ) { value in
-                        await MainActor.run {
-                            guard self.isWorking, self.selectedMatchOption == pair else { return }
-                            self.adaptiveProgress = value
-                        }
-                    }
-                }
                 try Task.checkCancellation()
                 let states = await runtime.states(model: model, episode: episodeID)
                 guard document.store.residentModel.hasSameMediaInputs(as: model, in: episodeID),
                       selection == epoch, (selectedMatchOption ?? selectedSpeakerPairs.first) == pair
                 else {
-                    message = "The speaker pair, sources, or accepted timing changed during analysis. Run alignment again."
+                    lastError = "The speaker pair, sources, or accepted timing changed during analysis. Run alignment again."
                     isWorking = false
                     return
                 }
+                if let failure = report.epochFailures[epoch] {
+                    lastError = AlignmentPresentation.errorDescription(failure)
+                } else if states.first(where: { $0.epoch == epoch })?.analysis == nil {
+                    lastError = "This analysis result is no longer current. Run alignment again."
+                }
                 analyzedInputs = model.episode(episodeID).map { EpisodeMediaInputs($0) }
-                adaptiveAnalysis = adaptive
-                adaptiveEpisode = adaptive == nil ? nil : model.episode(episodeID)
-                adaptivePair = adaptive == nil ? nil : pair
                 inspectedStates = states
                 analysisStates = Dictionary(uniqueKeysWithValues: states.map { ($0.epoch, $0) })
                 analysisSourceEndByEpoch = Dictionary(uniqueKeysWithValues: report.plan.epochs.map { epoch in
@@ -3158,8 +3194,9 @@ final class EpisodeAlignmentModel {
                 )
                 selection = selection ?? rows.first?.epochID
                 let proposals = report.records.values.filter { $0.proposal != nil }.count
-                message = adaptive.map(AlignmentPresentation.adaptiveEvidence)
-                    ?? "Analysis finished: \(proposals) acoustic proposal\(proposals == 1 ? "" : "s"). Review each recording segment's evidence; nothing was applied. Uncertain or unavailable matches stay manual."
+                message = quickMatch
+                    ? (proposals > 0 ? "Early match found. Preview the offset before accepting." : "No reliable early match. Choose Deeper Review to look farther.")
+                    : "Analysis finished: \(proposals) acoustic proposal\(proposals == 1 ? "" : "s"). Review each recording segment's evidence; nothing was applied. Uncertain or unavailable matches stay manual."
             } catch is CancellationError {
                 message = "Alignment analysis canceled. No timing was applied."
             } catch AlignmentWorkFailure.canceled {
@@ -3175,7 +3212,7 @@ final class EpisodeAlignmentModel {
         }
     }
 
-    func analyzeAdaptively(_ track: AlignmentWaveformTrack, with pair: SpeakerMatchOption) {
+    func analyzeAdaptively(_ track: AlignmentWaveformTrack, with pair: SpeakerMatchOption, offsetOnly: Bool = false) {
         guard let document, !isWorking, matchOptions(for: track).contains(pair) else { return }
         guard !pendingResetVerification || timingIsVerified(document.store.residentModel) else {
             message = "Save verification must finish before adaptive analysis."
@@ -3184,6 +3221,7 @@ final class EpisodeAlignmentModel {
         selectWaveform(track)
         selectedMatchSpeaker = pair.speaker
         selectedMatchOption = pair
+        reviewsAdaptiveOffset = offsetOnly
         adaptiveAnalysis = nil
         adaptiveEpisode = nil
         analysisStates = [:]
@@ -3192,7 +3230,9 @@ final class EpisodeAlignmentModel {
         lastError = nil
         adaptiveProgress = 0
         isMeasuringAdaptiveTiming = true
-        message = "Measuring local speaker timing throughout the overlap… Full-length review can take several minutes; nothing will be applied."
+        message = offsetOnly
+            ? "Comparing measured passages for a single offset. No variable timing will be applied."
+            : "Measuring local speaker timing throughout the overlap… Full-length review can take several minutes; nothing will be applied."
         let model = document.store.residentModel
         adaptiveTask = Task {
             defer {
@@ -3221,7 +3261,9 @@ final class EpisodeAlignmentModel {
                 adaptiveAnalysis = record
                 adaptiveEpisode = snapshot
                 adaptivePair = pair
-                message = "Adaptive review: \(record.timing.regions.count) independent measured runs, \(record.timing.anchoredRecovery?.regions.count ?? 0) anchor-guided matches and \(record.timing.quietTransitions?.count ?? 0) quiet-only transitions. All audio will be retained; unmatched timing is estimated. Nothing was applied or played."
+                message = offsetOnly
+                    ? "Offset review finished. No timing was applied."
+                    : "Adaptive review: \(record.timing.regions.count) independent measured runs, \(record.timing.anchoredRecovery?.regions.count ?? 0) anchor-guided matches and \(record.timing.quietTransitions?.count ?? 0) quiet-only transitions. All audio will be retained; unmatched timing is estimated. Nothing was applied or played."
             } catch is CancellationError {
                 message = "Adaptive review canceled. No timing was applied."
             } catch AlignmentWorkFailure.canceled {
@@ -3241,6 +3283,7 @@ final class EpisodeAlignmentModel {
 
     func saveAdaptiveCorrection(removing source: SourceID? = nil, restoringAudio: SourceID? = nil) {
         guard let document, !isWorking else { return }
+        guard !reviewsAdaptiveOffset || source != nil || restoringAudio != nil else { return }
         let record = currentAdaptiveAnalysis
         let targetSource = source ?? restoringAudio ?? record?.target.source
         guard let targetSource, let episode = document.store.residentModel.episode(episodeID),
@@ -3287,6 +3330,36 @@ final class EpisodeAlignmentModel {
         }
     }
 
+    func applyAdaptiveOffset() {
+        guard let document, !isWorking, let record = currentAdaptiveAnalysis,
+              case .proposed = currentAdaptiveOffsetReview else { return }
+        guard !positionIsLocked(record.target.group) else {
+            lastError = "Unlock the target recorder and remove any adaptive correction on it before applying an offset."
+            return
+        }
+        let prior = document.store.residentModel
+        stopAudition()
+        isWorking = true
+        lastError = nil
+        Task {
+            defer { isWorking = false }
+            do {
+                let accepted = try await runtime.acceptAdaptiveOffset(model: prior, episode: episodeID, record: record)
+                guard publishAlignment(accepted, expecting: prior, actionName: "Apply Adaptive Match Offset") else {
+                    lastError = message
+                    return
+                }
+                acceptedMap = accepted.map
+                adaptiveAnalysis = nil
+                adaptiveEpisode = nil
+                adaptivePair = nil
+                message = "Offset accepted at original speed. It activates after the show is saved and verified."
+            } catch {
+                lastError = AlignmentPresentation.errorDescription(error)
+            }
+        }
+    }
+
     func requestResetDynamicTiming(for source: SourceID) {
         guard let document, !isWorking,
               let record = document.store.residentModel.episode(episodeID)?.source(source),
@@ -3314,6 +3387,10 @@ final class EpisodeAlignmentModel {
 
     func acceptProposal() {
         guard canAcceptProposal, let epoch = selection else { return }
+        if selectedAnalysis != nil, !reviewSteadyDrift {
+            accept(actionName: UndoActionName.acceptProposal, decisions: [epoch: .acceptProposalOffsetOnly])
+            return
+        }
         let note = selectedAnalysis.flatMap { record -> String? in
             guard let proposal = record.proposal else { return nil }
             let windows = record.windows.filter { $0.status == "eligible" }
@@ -3668,8 +3745,10 @@ final class EpisodeAlignmentModel {
                 }
                 if placement != nil || prior.episode(episodeID)?.alignment?.acceptedRevision == nil,
                    !decisions.values.contains(where: {
-                       if case .acceptProposal = $0 { return true }
-                       return false
+                       switch $0 {
+                       case .acceptProposal, .acceptProposalOffsetOnly: true
+                       default: false
+                       }
                    }) {
                     _ = try await runtime.prepareManual(model: prior, episode: episodeID)
                 }

@@ -214,7 +214,7 @@ actor AlignmentRuntime {
     func analyzeSpeaker(
         model: ShowDocumentModel, episode episodeID: EpisodeID,
         targetEpoch: RecordingEpochID, speaker: SpeakerID,
-        referenceSource: SourceID, targetSource: SourceID
+        referenceSource: SourceID, targetSource: SourceID, quickMatch: Bool = false
     ) async throws -> AlignmentAnalysisReport {
         let sources = try await resolveSources(model.episode(episodeID)?.sources ?? [])
         let authorization = sources.filter { $0.availability == .on }
@@ -225,7 +225,7 @@ actor AlignmentRuntime {
         let report = try await pipeline.analyzeSpeaker(
             model: model, episode: episodeID, sources: sources, authorizations: authorization,
             targetEpoch: targetEpoch, speaker: speaker,
-            referenceSource: referenceSource, targetSource: targetSource
+            referenceSource: referenceSource, targetSource: targetSource, quickMatch: quickMatch
         )
         reports[episodeID] = report
         return report
@@ -281,6 +281,16 @@ actor AlignmentRuntime {
             sources: sources, authorizations: authorizations, includeEstimated: includeEstimated)
     }
 
+    func acceptAdaptiveOffset(
+        model: ShowDocumentModel, episode episodeID: EpisodeID, record: AdaptiveAnalysisRecord
+    ) async throws -> AcceptedAlignment {
+        let sources = try await resolveSources(model.episode(episodeID)?.sources ?? [])
+        let authorizations = sources.filter { $0.availability == .on }
+            .map { ContentWorkAuthorization.explicitUserRequest(for: $0.id) }
+        return try await pipeline.acceptAdaptiveOffset(model: model, episode: episodeID, record: record,
+            sources: sources, authorizations: authorizations)
+    }
+
     func removeAdaptive(
         model: ShowDocumentModel, episode episodeID: EpisodeID, source: SourceID
     ) async throws -> AcceptedAlignment {
@@ -311,7 +321,7 @@ actor AlignmentRuntime {
     ) async throws -> AcceptedAlignment {
         let acceptsProposal = decisions.values.contains {
             switch $0 {
-            case .acceptProposal, .extendProposalToEpoch: true
+            case .acceptProposal, .extendProposalToEpoch, .acceptProposalOffsetOnly: true
             default: false
             }
         }

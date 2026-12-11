@@ -65,6 +65,24 @@ The fitted relation is reference time = rate * target time + offset, rounded
 to 1 ppb/1 ns in the exact map. Good acoustic fit and human acceptance cannot
 separate propagation delay from a physical recorder-clock difference.
 
+## Quick Match
+
+The separately keyed `ww-quick-match/1` path reads at most 60 seconds of the
+target and a bounded reference prefix. It searches early passages in source order,
+uses coarse spectral agreement only to seed a search, and requires a non-edge,
+unique NCC/PHAT match with NCC at least 0.6. The proposal anchors a translation
+in the accepted timeline at the matched passage; the applied rate is exactly one,
+even when the reference has drift correction. Explicit offset-only acceptance
+places the whole recorder segment without claiming evidence outside that passage.
+Individual Deeper Review is opt-in; its steady and adaptive analyses do not
+silently replace Quick Match or apply any correction.
+Adaptive offset review uses only independently measured intervals projected
+through accepted reference timing. It requires five measured seconds spanning
+at least ten seconds. It takes the midpoint of the extreme measured offsets
+only when their spread is at most 80 ms, then applies a unit-rate recorder
+placement after revalidating evidence and source access. It never saves an
+adaptive curve.
+
 ## Bounds, caching and channels
 
 Reject channels longer than two hours before decode. Indexing streams once;
