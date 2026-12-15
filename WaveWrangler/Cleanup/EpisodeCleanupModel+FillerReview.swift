@@ -191,9 +191,11 @@ extension EpisodeCleanupModel {
         let neighbors = fillerReviews.filter { $0.id != review.id && current.contains($0.id) }
         let preceding = neighbors.map(\.bounds.alignedEnd).filter { $0 <= original.alignedStart }.max()
         let following = neighbors.map(\.bounds.alignedStart).filter { $0 >= original.alignedEnd }.min()
-        let lower = max(lane.start, review.analyzedRange?.tracksIn ?? -.infinity,
+        let stops = ManualEpisodeCut.expansionLimits(around: original.alignedStart...original.alignedEnd,
+            among: activeManualCuts)
+        let lower = max(stops.lowerBound, lane.start, review.analyzedRange?.tracksIn ?? -.infinity,
             episode?.cleanup?.workingRange?.tracksIn ?? -.infinity, preceding ?? -.infinity)
-        let upper = min(lane.end, review.analyzedRange?.tracksOut ?? .infinity,
+        let upper = min(stops.upperBound, lane.end, review.analyzedRange?.tracksOut ?? .infinity,
             episode?.cleanup?.workingRange?.tracksOut ?? .infinity, following ?? .infinity)
         let minimum = 1 / Double(ManualEpisodeCut.frameRate)
         let lo = edge == .start ? lower : max(lower, original.alignedStart + minimum)
@@ -219,7 +221,7 @@ extension EpisodeCleanupModel {
         guard let startLimits = fillerBoundaryLimits(review, edge: .start, original: review.bounds),
               let endLimits = fillerBoundaryLimits(review, edge: .end, original: review.bounds),
               start >= startLimits.lowerBound, end <= endLimits.upperBound else {
-            error = "Audible-word boundaries cannot cross neighboring intervals in this speaker lane."
+            error = "Audible-word boundaries cannot cross an applied cut or a neighboring interval in this speaker lane."
             return
         }
         guard let bounds = mappedFillerBounds(review, start: start, end: end) else {

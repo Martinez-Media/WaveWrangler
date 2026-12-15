@@ -141,9 +141,21 @@ extension EpisodeCleanupModel {
             error = "The cut must stay inside the current aligned Tracks In / Out range."
             return
         }
+        let timeline: ManualCutTimeline
+        do {
+            timeline = try ManualCutTimeline(cuts: activeManualCuts)
+        } catch {
+            self.error = "The current cuts could not be verified: \(error)."
+            return
+        }
+        guard start < end, let retained = timeline.keptAlignedRanges(in: start...end).first,
+              retained.lowerBound < retained.upperBound else {
+            error = "Select audio outside the existing cut."
+            return
+        }
         let cut = ManualEpisodeCut(markerID: selectedFillerID, alignmentRevision: revision,
-            startFrame: Int64(floor(start * Double(ManualEpisodeCut.frameRate) + 0.5)),
-            endFrame: Int64(floor(end * Double(ManualEpisodeCut.frameRate) + 0.5)))
+            startFrame: Int64(floor(retained.lowerBound * Double(ManualEpisodeCut.frameRate) + 0.5)),
+            endFrame: Int64(floor(retained.upperBound * Double(ManualEpisodeCut.frameRate) + 0.5)))
         guard cut.isValid else { error = "A cut must remove at least one aligned audio frame."; return }
         var cleanup = episode?.cleanup ?? EpisodeCleanup()
         cleanup.manualCuts = manualCuts + [cut]
@@ -157,7 +169,9 @@ extension EpisodeCleanupModel {
         let settings = AppSettings.shared
         seek(to: cutTimeline.editedTime(forAlignedTime: cut.alignedStart) - settings.cutJumpBackSeconds,
              autoplay: settings.autoplayAfterCut)
-        message = "Cut applied across every aligned track, including hidden and muted tracks. Undo or Restore cut recovers the original audio."
+        message = retained.upperBound < end
+            ? "Cut applied across all aligned tracks up to the existing cut. Audio after the join was kept."
+            : "Cut applied across every aligned track, including hidden and muted tracks. Undo or Restore cut recovers the original audio."
     }
 
     func restoreManualCut(_ id: UUID) {
@@ -192,10 +206,12 @@ extension EpisodeCleanupModel {
             error = "Cut boundaries must stay inside the current aligned Tracks In / Out range."
             return false
         }
+        let stops = ManualEpisodeCut.expansionLimits(around: original.alignedStart...original.alignedEnd,
+            among: activeManualCuts, excluding: original.id)
         let updated = ManualEpisodeCut(id: original.id, markerID: original.markerID,
             alignmentRevision: original.alignmentRevision,
-            startFrame: Int64(floor(start * Double(ManualEpisodeCut.frameRate) + 0.5)),
-            endFrame: Int64(floor(end * Double(ManualEpisodeCut.frameRate) + 0.5)))
+            startFrame: Int64(floor(max(start, stops.lowerBound) * Double(ManualEpisodeCut.frameRate) + 0.5)),
+            endFrame: Int64(floor(min(end, stops.upperBound) * Double(ManualEpisodeCut.frameRate) + 0.5)))
         guard updated.isValid else {
             error = "Cut start must precede cut end by at least one aligned audio frame."
             return false

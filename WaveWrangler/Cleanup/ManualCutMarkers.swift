@@ -257,9 +257,11 @@ private struct ManualCutInterval: View {
                 model.cutTimeline.editedTime(forAlignedTime: origin)
                 + translation / max(1, size.width) * model.visibleDuration)
         let bounds = model.originalCutBounds ?? original.alignedStart...original.alignedEnd
+        let stops = ManualEpisodeCut.expansionLimits(around: original.alignedStart...original.alignedEnd,
+            among: model.activeManualCuts, excluding: original.id)
         return edge == .start
-            ? max(bounds.lowerBound, min(proposed, original.alignedEnd - 1 / 48_000))
-            : min(bounds.upperBound, max(proposed, original.alignedStart + 1 / 48_000))
+            ? max(stops.lowerBound, bounds.lowerBound, min(proposed, original.alignedEnd - 1 / 48_000))
+            : min(stops.upperBound, bounds.upperBound, max(proposed, original.alignedStart + 1 / 48_000))
     }
 
     private func commit(_ edge: FillerTimingEdge, time: Double, original: ManualEpisodeCut) {

@@ -739,6 +739,30 @@ struct EpisodeCleanupModelTests {
     }
 
     @Test(arguments: [false, true])
+    func appliedCutStopsFillerExpansionAndCutAdjustment(endEdge: Bool) throws {
+        let model = try fillerFixture()
+        defer { model.cancel() }
+        model.proposeFillers()
+        let review = try #require(model.fillerReviews.first)
+        model.addManualFiller(speaker: review.speaker, start: endEdge ? 2.5 : 1.5, end: endEdge ? 2.75 : 1.75)
+        let neighbor = try #require(model.fillerReviews.first { $0.id != review.id })
+        model.autoCutReviewRow(neighbor.id)
+        let existing = try #require(model.activeManualCuts.first)
+        model.setFillerBoundary(review.id, edge: endEdge ? .end : .start,
+            time: endEdge ? 3 : 1, original: review.bounds)
+        let updated = try #require(model.fillerReviews.first { $0.id == review.id })
+        #expect(endEdge ? updated.bounds.alignedEnd == existing.alignedStart
+                        : updated.bounds.alignedStart == existing.alignedEnd)
+        model.autoCutReviewRow(review.id)
+        let cut = try #require(model.cut(for: updated))
+        try #require(model.adjustManualCut(cut, start: 1.25, end: 3))
+        let adjusted = try #require(model.cut(for: updated))
+        #expect(endEdge ? adjusted.endFrame == existing.startFrame : adjusted.startFrame == existing.endFrame)
+        let unchanged = model.cut(for: neighbor)
+        #expect(unchanged == existing)
+    }
+
+    @Test(arguments: [false, true])
     func draggingFillerPastANeighborStopsItsPreviewBeforePublishing(endEdge: Bool) async throws {
         let model = try fillerFixture()
         defer { model.cancel() }

@@ -82,7 +82,9 @@ this Mac. Older shows require the explicit format Update before editing.
 
 Listen using **Word**, **With context**, or **Loop**. Drag boundary handles, use
 numeric fields, or make small nudges before deciding. Boundaries cannot cross
-unsupported audio or neighboring review intervals in the same lane.
+unsupported audio or neighboring review intervals in the same lane. Applied
+cuts stop expansion on every track. If a new cut spans a red cut line, it
+stops at the first line and keeps the audio on the other side.
 
 **Reviewed unchanged**, **Adjusted**, **Not a filler**, and **Needs review**
 describe judgments, not accepted cuts. **Revert to detected** restores the

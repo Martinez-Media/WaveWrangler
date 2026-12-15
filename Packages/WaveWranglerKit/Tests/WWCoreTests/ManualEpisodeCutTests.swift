@@ -8,6 +8,17 @@ struct ManualEpisodeCutTests {
         ManualEpisodeCut(alignmentRevision: 1, startFrame: start, endFrame: end)
     }
 
+    @Test func expansionStopsAtNearestOriginalEdgesEvenWhenCutsTouch() throws {
+        let left = cut(24_000, 48_000), right = cut(96_000, 120_000)
+        let middle = cut(48_000, 96_000)
+        let cuts = [right, cut(-48_000, 0), middle, left]
+        let limits = ManualEpisodeCut.expansionLimits(around: 1...2, among: cuts, excluding: middle.id)
+        #expect(limits == 1...2)
+        let timeline = try ManualCutTimeline(cuts: [left, right])
+        #expect(timeline.keptAlignedRanges(in: 1.5...3).first == 1.5...2)
+        #expect(timeline.keptAlignedRanges(in: 2.5...3).first == 2.5...3)
+    }
+
     @Test func seamsUseFollowingAudioAndEveryTrackReceivesIdenticalRanges() throws {
         let map = try ManualCutTimeline(cuts: [cut(48_000, 96_000), cut(192_000, 216_000)])
         #expect(map.editedFrame(forAlignedFrame: 48_000) == 48_000)

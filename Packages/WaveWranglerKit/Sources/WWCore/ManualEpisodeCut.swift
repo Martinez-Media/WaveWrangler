@@ -28,6 +28,18 @@ public struct ManualEpisodeCut: Sendable, Equatable, Codable, Identifiable {
 
     public var alignedStart: Double { Double(startFrame) / Double(Self.frameRate) }
     public var alignedEnd: Double { Double(endFrame) / Double(Self.frameRate) }
+
+    /// Use original aligned edges: both sides of a removed span display at the same seam.
+    public static func expansionLimits(around interval: ClosedRange<Double>, among cuts: [Self],
+                                       excluding id: UUID? = nil) -> ClosedRange<Double> {
+        var lower = -Double.infinity
+        var upper = Double.infinity
+        for cut in cuts where cut.id != id {
+            if cut.alignedEnd <= interval.lowerBound { lower = max(lower, cut.alignedEnd) }
+            if cut.alignedStart >= interval.upperBound { upper = min(upper, cut.alignedStart) }
+        }
+        return lower...upper
+    }
 }
 
 /// One ripple prescription shared by every track, including hidden and muted tracks.

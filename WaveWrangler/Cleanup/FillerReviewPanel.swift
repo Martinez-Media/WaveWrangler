@@ -147,10 +147,16 @@ extension EpisodeCleanupModel {
         guard seconds.isFinite, seconds > 0, canReviewFillers,
               let review = fillerReviews.first(where: { $0.id == id }),
               fillerIssue(review) == nil else { return nil }
-        if cut(for: review) != nil, !canEditManualCuts { return nil }
+        let applied = cut(for: review)
+        if applied != nil, !canEditManualCuts { return nil }
         let delta = expanding ? seconds : -seconds
-        return mappedFillerBounds(review,
-            start: review.bounds.alignedStart - delta, end: review.bounds.alignedEnd + delta)
+        let start = applied?.alignedStart ?? review.bounds.alignedStart
+        let end = applied?.alignedEnd ?? review.bounds.alignedEnd
+        let stops = ManualEpisodeCut.expansionLimits(around: start...end, among: activeManualCuts, excluding: applied?.id)
+        let lo = max(start - delta, stops.lowerBound)
+        let hi = min(end + delta, stops.upperBound)
+        guard lo != start || hi != end else { return nil }
+        return mappedFillerBounds(review, start: lo, end: hi)
     }
 
     func resizeReviewInterval(_ id: UUID, expanding: Bool, seconds: Double = 0.01) {

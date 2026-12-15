@@ -31,7 +31,10 @@ A valid map-bound placement point may be outside the finite dialogue hull;
 that does not extrapolate the source clock or authorize reading samples.
 An extent is a hull, not continuous sample availability.
 
-Cuts merge overlap and adjacency once. Rebuild from original saved anchors
+Clamp filler and cut expansion to neighboring active cuts in original aligned
+time, not the collapsed display coordinate. New cuts take only the first
+retained span of the selection. Adjacent cuts remain independently restorable.
+Playback merges overlap and adjacency once. Rebuild from original saved anchors
 rather than accumulating subtractions. A start inside `[start,end)` clamps to
 the seam while retaining the whole clip; the exclusive cut end belongs to later
 dialogue. A clip spanning a cut is not shortened. Production collapses **all**
