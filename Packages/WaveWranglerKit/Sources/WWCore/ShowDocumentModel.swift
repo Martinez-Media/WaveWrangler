@@ -10,7 +10,8 @@ public enum SchemaVersion {
     /// Schema 15 adds inherited filler-word configuration and captured detector vocabularies.
     /// An embedded map's `timeMapSchemaVersion` is part of this schema: a time-map schema bump requires a show
     /// schema bump (pinned by `AlignmentPersistenceTests.schemaVersionsArePinned`).
-    public static let show = 15
+    /// Schema 16 adds portable mixer presets and defaults.
+    public static let show = 16
     /// Canonical library document payload (`LibraryModel`).
     /// 2: adds `libraryID`. Schema 1 libraries are upgraded with a derived, stable ID (see WWPersistence
     /// `LibraryCoder`); the original bytes are kept as a backup before the first schema 2 publication.
@@ -65,6 +66,7 @@ public struct Show: Sendable, Equatable, Codable, Identifiable {
     public var profile: ShowProfile?
     public var publication: PublicationMetadata?
     public var fillerWords: FillerWords?
+    public var masterMixerPresets: MixerPresetBank?
 
     public init(id: ShowID = ShowID(), title: String, notes: String = "", profile: ShowProfile? = nil,
                 publication: PublicationMetadata? = nil, fillerWords: FillerWords? = nil) {
@@ -85,6 +87,7 @@ public struct Speaker: Sendable, Equatable, Codable, Identifiable {
     public var notes: String
     public var appearance: SpeakerAppearance?
     public var fillerWords: FillerWords?
+    public var mixerPresets: MixerPresetBank?
 
     public init(id: SpeakerID = SpeakerID(), name: String, notes: String = "", appearance: SpeakerAppearance? = nil,
                 fillerWords: FillerWords? = nil) {

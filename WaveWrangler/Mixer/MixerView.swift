@@ -23,6 +23,13 @@ struct MixerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
                     .accessibilityIdentifier("ww.mixer.error")
             }
+            if !presentation.missingEpisodeEffects.isEmpty {
+                Label("Missing Audio Units: \(presentation.missingEpisodeEffects.joined(separator: ", ")). The full chain is saved; install the missing effects to use it.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)
+                    .accessibilityIdentifier("ww.mixer.missingEffects")
+            }
             if case let .failed(message) = presentation.controller?.state, message != presentation.error {
                 Text(message).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8)

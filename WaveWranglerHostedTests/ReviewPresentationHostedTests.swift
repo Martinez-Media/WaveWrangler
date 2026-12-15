@@ -49,7 +49,7 @@ struct ReviewPresentationHostedTests {
         let editableAfter = document.store.canEdit && !document.isAwaitingFormatUpdate
         try #require(editableAfter)
         let decoded = try ShowPackageCoder().decode(LocalFileOperations().read(url))
-        #expect(decoded.payload.schemaVersion == 15 && decoded.payload.show.notes == "Original notes")
+        #expect(decoded.payload.schemaVersion == SchemaVersion.show && decoded.payload.show.notes == "Original notes")
         #expect(decoded.payload.show.fillerWords == nil && decoded.revision == 8)
         let backups = try PersistenceEnvironment.recovery.migrationBackups(for: .show(showID))
         #expect(try backups.contains { try Data(contentsOf: $0) == original })

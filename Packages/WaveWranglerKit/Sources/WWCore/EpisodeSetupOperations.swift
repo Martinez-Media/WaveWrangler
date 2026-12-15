@@ -239,7 +239,8 @@ extension ShowDocumentModel {
             || copy.show.profile?.recorderDefinitions.contains(where: {
                 $0.sources.contains { $0.assignments.contains { $0.speaker == speakerID } }
             }) == true
-        if !retainedByProfile, !copy.episodes.contains(where: { $0.assignment(for: speakerID) != nil }) {
+        if !retainedByProfile, copy.speaker(speakerID)?.mixerPresets == nil,
+           !copy.episodes.contains(where: { $0.assignment(for: speakerID) != nil }) {
             copy.speakers.removeAll { $0.id == speakerID }
         }
         return copy
@@ -407,8 +408,9 @@ extension ShowDocumentModel {
         guard let index = episodes.firstIndex(where: { $0.id == id }) else { throw .episodeNotFound(id) }
         var copy = self
         try transform(&copy.episodes[index])
+        inheritSpeakerMixerDefaults(in: &copy.episodes[index], excluding: Set(episodes[index].speakerAssignments.map(\.speakerID)))
         if let issue = copy.validationIssues().first(where: {
-            $0.code == .invalidSourcePurpose || $0.code == .invalidAudio
+            $0.code == .invalidSourcePurpose || $0.code == .invalidAudio || $0.code == .invalidMix
         }) { throw .invalidAudio(issue.description) }
         return copy
     }

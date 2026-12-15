@@ -94,4 +94,18 @@ announcements. Text and readouts follow the app text size, with wider strips
 and scrolling rather than smaller selected text.
 For a delivery review, also inspect the [export](export.md) and its report.
 
+## Reuse a mixer strip
+
+Open **Presets** on a speaker strip or **Master**, then choose **Save Current
+Strip…**. The show saves the fader, speaker pan, and ordered Audio Unit chain
+with its settings and bypass states. Recording assignments, source input gain,
+and Solo/Mute are not included.
+
+Choose a saved preset to replace that strip in one undoable edit. Use
+**Default for New Episodes** to have new episodes inherit Master settings and
+to apply a speaker’s settings when that speaker is added. Existing mixes do
+not change. **Delete Preset** removes the saved preset, not any applied strip.
+If an Audio Unit is missing, manual recall refuses and names it;
+inherited chains keep their full settings and show a warning in the mixer.
+
 [User guide](README.md)

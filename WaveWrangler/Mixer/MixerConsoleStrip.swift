@@ -8,6 +8,8 @@ struct MixerConsoleStrip: View {
     let bus: MixerBus
     var minimumHeight: CGFloat = 0
     @State private var showingInput = false
+    @State private var namingPreset = false
+    @State private var presetName = ""
     private var identifier: String { "ww.mixer.strip.\(bus.identifier)" }
     private var canEdit: Bool {
         presentation.canEdit && presentation.state?.store.document?.mixerTransactions.isBusy != true
@@ -58,6 +60,11 @@ struct MixerConsoleStrip: View {
                 .accessibilityIdentifier("\(identifier).name")
             VStack(spacing: 8) {
                 identity
+                if bus == .master || speaker != nil {
+                    presetMenu
+                } else {
+                    Color.clear.frame(height: 22).accessibilityHidden(true)
+                }
                 HStack(spacing: 6) {
                     if bus != .master {
                         Toggle(isOn: listening(solo: true)) {
@@ -80,6 +87,51 @@ struct MixerConsoleStrip: View {
                 output
             }
             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 12)
+        }
+    }
+
+    private var presetMenu: some View {
+        let speakerID = speaker?.id
+        let bank = presentation.presetBank(for: speakerID)
+        return Menu("Presets", systemImage: "slider.horizontal.3") {
+            Button("Save Current Strip…") {
+                presetName = ""
+                namingPreset = true
+            }
+            if !bank.presets.isEmpty {
+                Divider()
+                ForEach(bank.presets) { preset in
+                    Button(bank.defaultID == preset.id ? "\(preset.name) (Default)" : preset.name) {
+                        presentation.recallPreset(preset, for: speakerID)
+                    }
+                }
+                Menu("Default for New Episodes") {
+                    Button("None") { presentation.setDefaultPreset(nil, for: speakerID) }
+                    ForEach(bank.presets) { preset in
+                        Button(preset.name) { presentation.setDefaultPreset(preset.id, for: speakerID) }
+                    }
+                }
+                Menu("Delete Preset") {
+                    ForEach(bank.presets) { preset in
+                        Button(preset.name, role: .destructive) {
+                            presentation.deletePreset(preset.id, for: speakerID)
+                        }
+                    }
+                }
+            }
+        }
+        .controlSize(.small)
+        .frame(height: 22)
+        .disabled(!canEditMix)
+        .accessibilityLabel("Presets for \(name)")
+        .accessibilityIdentifier("\(identifier).presets")
+        .alert("Save Mixer Preset", isPresented: $namingPreset) {
+            TextField("Preset name", text: $presetName)
+            Button("Save") { presentation.savePreset(named: presetName, for: speakerID) }
+                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Save \(name)’s fader and effects\(speakerID == nil ? "" : ", including pan").")
         }
     }
 

@@ -40,6 +40,9 @@ extension ShowDocumentModel {
         var issues: [ValidationIssue] = []
         issues += workspaceValidationIssues(expectedSchemaVersion: expectedSchemaVersion)
         issues += publicationValidationIssues(expectedSchemaVersion: expectedSchemaVersion)
+        if hasInvalidMixerPresets(schema: expectedSchemaVersion) {
+            issues.append(.init(.invalidMix, "Invalid or unsupported show mixer presets"))
+        }
         if show.fillerWords?.isValid == false || speakers.contains(where: { $0.fillerWords?.isValid == false })
             || (expectedSchemaVersion < 15 && (show.fillerWords != nil || speakers.contains(where: { $0.fillerWords != nil }))) {
             issues.append(.init(.invalidCleanup, "Invalid or unsupported filler-word configuration"))

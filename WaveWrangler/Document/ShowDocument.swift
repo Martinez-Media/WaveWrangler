@@ -392,7 +392,7 @@ final class ShowDocument: NSDocument {
 
     private func load(_ data: Data, url: URL?) throws {
         _ = try ShowPackage.storageVersion(of: data)
-        if RevisionFingerprint(of: data).schemaVersion == 14 {
+        if RevisionFingerprint(of: data).schemaVersion.map({ $0 < SchemaVersion.show }) == true {
             let decoded: DecodedDocument<ShowDocumentModel>
             do { decoded = try ShowCatalogMigration.preview(data) }
             catch let error as PersistenceError {

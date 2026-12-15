@@ -11,8 +11,14 @@ struct FillerWordsPersistenceTests {
     /// Independently specified schema-14 canonical bytes, not encoded by the current model/coder.
     private let oldCatalog = Data(#"{"history":{"cursor":0,"entries":[]},"schemaVersion":14,"show":{"id":"11111111-1111-1111-1111-111111111111","notes":"Keep original notes","title":"Previous show"},"speakers":[{"id":"22222222-2222-2222-2222-222222222222","name":"Host","notes":"Keep speaker notes"}]}"#.utf8)
 
-    private func previousPackage(storage: Int, extraShowField: Bool = false) throws -> Data {
+    private func previousPackage(storage: Int, schema: Int = 14, extraShowField: Bool = false) throws -> Data {
         var object = try #require(JSONSerialization.jsonObject(with: oldCatalog) as? [String: Any])
+        object["schemaVersion"] = schema
+        if schema == 15 {
+            var show = try #require(object["show"] as? [String: Any])
+            show["fillerWords"] = ["words": ["like"]]
+            object["show"] = show
+        }
         if storage == 1 { object["episodes"] = [] }
         if extraShowField {
             var show = try #require(object["show"] as? [String: Any])
@@ -24,7 +30,7 @@ struct FillerWordsPersistenceTests {
         let reference: [String: Any] = ["digest": digest, "byteCount": catalog.count, "encoding": "raw"]
         var manifest: [String: Any] = [
             "format": "com.brandonmartinez.wavewrangler.show-package", "schemaVersion": storage,
-            "modelSchemaVersion": 14, "revision": 7,
+            "modelSchemaVersion": schema, "revision": 7,
             "publicationID": "33333333-3333-3333-3333-333333333333",
         ]
         if storage == 1 {
@@ -41,14 +47,14 @@ struct FillerWordsPersistenceTests {
             files: [digest: catalog]))
     }
 
-    @Test(arguments: [1, 2])
-    func explicitUpgradePreservesOriginalBytesAndAllExistingFields(storage: Int) throws {
+    @Test(arguments: [1, 2], [14, 15])
+    func explicitUpgradePreservesOriginalBytesAndAllExistingFields(storage: Int, schema: Int) throws {
         let directory = TempDirectory()
         let url = directory.url.appending(path: "Previous.wwshow")
         let ops = LocalFileOperations()
-        let original = try previousPackage(storage: storage)
+        let original = try previousPackage(storage: storage, schema: schema)
         try ops.writeNew(original, to: url)
-        #expect(throws: PersistenceError.unsupportedOlderSchema(found: 14, minimum: 15)) {
+        #expect(throws: PersistenceError.unsupportedOlderSchema(found: schema, minimum: 16)) {
             try ShowPackageCoder().decode(original)
         }
         let recovery = RecoveryStore(root: directory.sub("recovery"))
@@ -64,12 +70,13 @@ struct FillerWordsPersistenceTests {
         #expect(try ops.read(url) == original)
         let receipt = try migration.migrate(url, key: .show(showID), expectedOriginal: original)
         #expect(try Data(contentsOf: receipt.backup) == original)
-        let expected = ShowDocumentModel(show: Show(id: showID, title: "Previous show", notes: "Keep original notes"),
+        let words = schema == 15 ? try FillerWords(["like"]) : nil
+        let expected = ShowDocumentModel(show: Show(id: showID, title: "Previous show", notes: "Keep original notes", fillerWords: words),
             speakers: [Speaker(id: speakerID, name: "Host", notes: "Keep speaker notes")])
         let decoded = try ShowPackageCoder().decode(ops.read(url))
         #expect(decoded.payload == expected)
         #expect(decoded.revision == 8)
-        #expect(decoded.payload.show.fillerWords == nil && decoded.payload.speakers[0].fillerWords == nil)
+        #expect(decoded.payload.show.masterMixerPresets == nil && decoded.payload.speakers[0].mixerPresets == nil)
         #expect(try recovery.migrationBackups(for: .show(showID)).count == 1)
         #expect(try recovery.validatedCheckpoints(for: .show(showID), coder: ShowCatalogCoder()).isEmpty)
     }
@@ -78,6 +85,38 @@ struct FillerWordsPersistenceTests {
         #expect(throws: PersistenceError.unrecognizedContent) {
             try ShowCatalogMigration.preview(previousPackage(storage: 2, extraShowField: true))
         }
+    }
+
+    @Test func mixerPresetsRoundTripAndApplyOnlyToTheirDestination() throws {
+            let host = Speaker(id: speakerID, name: "Host")
+            let old = Episode(title: "Existing")
+            let slot = AudioUnitSlot(component: .init(type: 0x61756678, subtype: 0x74657374, manufacturer: 0x74657374),
+                                     bypassed: true, productName: "Test Effect",
+                                     documentState: try PropertyListSerialization.data(fromPropertyList: ["gain": 4], format: .binary, options: 0))
+            let master = MixerPreset(name: "Mastering", gainDB: -2, inserts: [slot])
+            let speaker = MixerPreset(name: "Host voice", gainDB: -4, pan: 0.25, inserts: [slot])
+            var masterBank = MixerPresetBank()
+            masterBank.presets = [master]
+            masterBank.defaultID = master.id
+            var speakerBank = MixerPresetBank()
+            speakerBank.presets = [speaker]
+            speakerBank.defaultID = speaker.id
+            let show = try ShowDocumentModel(show: Show(title: "Presets"), speakers: [host], episodes: [old])
+                .settingMixerPresets(masterBank, for: nil).settingMixerPresets(speakerBank, for: host.id)
+            let next = Episode(title: "New")
+            let added = try show.addingEpisode(next).includingSpeaker(host.id, inEpisode: next.id)
+            #expect(added.episode(old.id)?.mix == nil)
+            let mix = try #require(added.episode(next.id)?.mix)
+            #expect(mix.master.gainDB == -2)
+            #expect(mix.state(for: host.id).pan == 0.25)
+            let speakerSlot = try #require(mix.state(for: host.id).inserts.first)
+            #expect(speakerSlot.id != slot.id && speakerSlot.id != mix.master.inserts.first?.id)
+            #expect(speakerSlot.documentState == slot.documentState && speakerSlot.bypassed)
+            let recalled = try added.applyingMixerPreset(speaker.id, for: host.id, in: next.id)
+            #expect(recalled.episode(next.id)?.mix?.master == mix.master)
+            #expect(recalled.episode(next.id)?.mix?.state(for: host.id).inserts.first?.id != speakerSlot.id)
+            let coder = ShowCatalogCoder()
+            #expect(try coder.decode(coder.encode(ShowCatalog(recalled), revision: 1)).payload.materializedModel() == recalled)
     }
 
     @Test func packageRoundTripPreservesOverridesAndRejectsMalformedVocabulary() throws {

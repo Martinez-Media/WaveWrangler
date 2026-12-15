@@ -66,6 +66,11 @@ extension ShowDocumentModel {
                 newEpisode.speakerAssignments.append(SpeakerAssignment(speakerID: host))
             }
         }
+        if newEpisode.mix == nil, let preset = show.masterMixerPresets?.defaultPreset {
+            newEpisode.mix = .init(master: .init(gainDB: preset.gainDB, inserts: preset.freshInserts()))
+        }
+        inheritSpeakerMixerDefaults(in: &newEpisode)
+        if let issue = newEpisode.mix?.validationIssues(in: newEpisode).first { throw .invalidMix(issue.detail) }
         copy.episodes.append(newEpisode)
         if let issue = copy.publicationValidationIssues(expectedSchemaVersion: schemaVersion).first {
             throw .invalidPublication(issue.detail)
@@ -231,8 +236,9 @@ extension ShowDocumentModel {
         guard let index = episodes.firstIndex(where: { $0.id == id }) else { throw .episodeNotFound(id) }
         var copy = self
         transform(&copy.episodes[index])
+        inheritSpeakerMixerDefaults(in: &copy.episodes[index], excluding: Set(episodes[index].speakerAssignments.map(\.speakerID)))
         if let issue = copy.validationIssues().first(where: {
-            $0.code == .invalidSourcePurpose || $0.code == .invalidAudio
+            $0.code == .invalidSourcePurpose || $0.code == .invalidAudio || $0.code == .invalidMix
         }) { throw .invalidAudio(issue.description) }
         return copy
     }

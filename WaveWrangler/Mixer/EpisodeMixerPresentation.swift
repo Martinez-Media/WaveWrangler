@@ -26,6 +26,7 @@ final class EpisodeMixerPresentation {
     private(set) var parameters: [MixerParameter] = []
     private(set) var components: [MixerComponent] = []
     private(set) var componentGroups: [MixerComponentGroup] = []
+    private var hasDiscoveredEffects = false
     private(set) var isClosed = false
     private var editorRevision: UInt64?
     private var editorWasVisible = false
@@ -74,9 +75,92 @@ final class EpisodeMixerPresentation {
         return false
     }
 
+    func presetBank(for speaker: SpeakerID?) -> MixerPresetBank {
+        state?.store.residentModel.mixerPresets(for: speaker) ?? .init()
+    }
+
+    func savePreset(named name: String, for speaker: SpeakerID?) {
+        guard canEditMix, let state, let id = state.selectedEpisodeID, let document = state.store.document else { return }
+        Task {
+            do {
+                try await document.mixerTransactions.barrier(capturingAllLoadedState: true, episode: id) {
+                    guard self.canEditMix, state.selectedEpisodeID == id else { throw MixerFailure.staleDependencies }
+                    let applied = state.store.applyMixerEdit("Save Mixer Preset") { model throws(DomainError) in
+                        guard let episode = model.episode(id) else { throw .episodeNotFound(id) }
+                        let mix = episode.mix ?? .init()
+                        let preset: MixerPreset
+                        if let speaker {
+                            guard episode.assignment(for: speaker) != nil else { throw .speakerNotFound(speaker) }
+                            let strip = mix.state(for: speaker)
+                            preset = .init(name: name, gainDB: strip.gainDB, pan: strip.pan, inserts: strip.inserts)
+                        } else {
+                            preset = .init(name: name, gainDB: mix.master.gainDB, inserts: mix.master.inserts)
+                        }
+                        var bank = model.mixerPresets(for: speaker)
+                        bank.presets.append(preset)
+                        return try model.settingMixerPresets(bank, for: speaker)
+                    }
+                    guard applied else { throw MixerFailure.invalidRecipe(state.store.lastError.map(EpisodeSetupModel.describe) ?? "Could not save mixer preset.") }
+                }
+            } catch { document.mixerTransactions.report(error) }
+        }
+    }
+
+    func recallPreset(_ preset: MixerPreset, for speaker: SpeakerID?) {
+        guard canEditMix, let state, let id = state.selectedEpisodeID, let document = state.store.document else { return }
+        Task {
+            do {
+                let missing = Self.missingPresetEffects(preset.inserts)
+                guard missing.isEmpty else {
+                    throw MixerFailure.invalidRecipe("Preset not applied. Missing Audio Units: \(missing.joined(separator: ", ")).")
+                }
+                try await document.mixerTransactions.barrier(replacingInstances: true, episode: id) {
+                    guard self.canEditMix, state.selectedEpisodeID == id,
+                          self.presetBank(for: speaker).presets.contains(preset) else { throw MixerFailure.staleDependencies }
+                    let applied = state.store.applyMixerEdit("Apply Mixer Preset") { model throws(DomainError) in
+                        try model.applyingMixerPreset(preset.id, for: speaker, in: id)
+                    }
+                    guard applied else { throw MixerFailure.invalidRecipe(state.store.lastError.map(EpisodeSetupModel.describe) ?? "Could not apply mixer preset.") }
+                }
+            } catch { document.mixerTransactions.report(error) }
+        }
+    }
+
+    func setDefaultPreset(_ id: UUID?, for speaker: SpeakerID?) {
+        guard canEdit, let store = state?.store else { return }
+        _ = store.apply("Set Default Mixer Preset") { model throws(DomainError) in
+            var bank = model.mixerPresets(for: speaker)
+            bank.defaultID = id
+            return try model.settingMixerPresets(bank, for: speaker)
+        }
+    }
+
+    func deletePreset(_ id: UUID, for speaker: SpeakerID?) {
+        guard canEdit, let store = state?.store else { return }
+        _ = store.apply("Delete Mixer Preset") { model throws(DomainError) in
+            var bank = model.mixerPresets(for: speaker)
+            bank.presets.removeAll { $0.id == id }
+            if bank.defaultID == id { bank.defaultID = nil }
+            return try model.settingMixerPresets(bank, for: speaker)
+        }
+    }
+
+    static func missingPresetEffects(_ inserts: [AudioUnitSlot], installed: [MixerComponent]? = nil) -> [String] {
+        let installed = installed ?? MixerAudioUnits.installedEffects()
+        return Set(inserts.filter { slot in !installed.contains { $0.identity == slot.component } }.map {
+            $0.productName ?? "Audio Unit \(String($0.component.subtype, radix: 16))"
+        }).sorted()
+    }
+
     func discoverEffects() {
         components = MixerAudioUnits.installedEffects()
         componentGroups = MixerAudioUnits.groupedByManufacturer(components)
+        hasDiscoveredEffects = true
+    }
+
+    var missingEpisodeEffects: [String] {
+        guard hasDiscoveredEffects else { return [] }
+        return Self.missingPresetEffects(mix.master.inserts + mix.speakers.flatMap(\.inserts), installed: components)
     }
 
     func showDocked() {
