@@ -23,6 +23,7 @@ public enum PreferenceKey {
     public static let editingPlaybackPolicy = "WWEditingPlaybackPolicy"
     public static let timelineJumpSeconds = "WWTimelineJumpSeconds"
     public static let cutJumpBackSeconds = "WWCutJumpBackSeconds"
+    public static let autoplayAfterCut = "WWAutoplayAfterCut"
     public static let autoInputGainTargetDBFS = "WWAutoInputGainTargetDBFS"
     public static let workspacesInSeparateWindows = "WWWorkspacesInSeparateWindows"
     public static let fillerWords = "WWFillerWords"
@@ -44,6 +45,7 @@ public struct AppPreferences {
             PreferenceKey.editingPlaybackPolicy: EditingPlaybackPolicy.muteNonPrimaries.rawValue,
             PreferenceKey.timelineJumpSeconds: TimelineJumpInterval.five.rawValue,
             PreferenceKey.cutJumpBackSeconds: defaultCutJumpBackSeconds,
+            PreferenceKey.autoplayAfterCut: false,
             PreferenceKey.autoInputGainTargetDBFS: AutoInputGainTarget.defaultDBFS,
         ]
     }
@@ -113,6 +115,11 @@ public struct AppPreferences {
             return value
         }
         nonmutating set { defaults.set(newValue, forKey: PreferenceKey.autoInputGainTargetDBFS) }
+    }
+
+    public var autoplayAfterCut: Bool {
+        get { defaults.object(forKey: PreferenceKey.autoplayAfterCut) as? Bool ?? false }
+        nonmutating set { defaults.set(newValue, forKey: PreferenceKey.autoplayAfterCut) }
     }
 
     public var cutJumpBackSeconds: Double {

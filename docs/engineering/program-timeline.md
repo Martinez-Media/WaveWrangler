@@ -37,6 +37,11 @@ the seam while retaining the whole clip; the exclusive cut end belongs to later
 dialogue. A clip spanning a cut is not shortened. Production collapses **all**
 active cuts regardless of view, mute or Solo.
 
+After a successful scissors or review-row cut, seek relative to the new
+edited join. The device-local Autoplay after cut preference defaults off.
+When enabled, use normal transport in the current listening mode, not a
+bounded audition. Do not wrap to the start at the end of the timeline.
+
 Show Cut is a separate review projection: expanding/hiding one cut changes
 device-local presentation, not saved anchors, pins, Undo or production audio.
 Its interior cannot be used as a production insertion destination. Keep

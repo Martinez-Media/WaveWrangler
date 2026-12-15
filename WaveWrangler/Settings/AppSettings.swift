@@ -79,6 +79,14 @@ final class AppSettings {
         }
     }
 
+    var autoplayAfterCut: Bool {
+        didSet {
+            if preferences.autoplayAfterCut != autoplayAfterCut {
+                preferences.autoplayAfterCut = autoplayAfterCut
+            }
+        }
+    }
+
     var cutJumpBackSeconds: Double {
         didSet {
             if preferences.cutJumpBackSeconds != cutJumpBackSeconds {
@@ -97,6 +105,7 @@ final class AppSettings {
         editingPlaybackPolicy = preferences.editingPlaybackPolicy
         timelineJumpInterval = preferences.timelineJumpInterval
         cutJumpBackSeconds = preferences.cutJumpBackSeconds
+        autoplayAfterCut = preferences.autoplayAfterCut
         autoInputGainTargetDBFS = preferences.autoInputGainTargetDBFS
         reloadControlBar()
         reloadFillerWords()
@@ -127,6 +136,9 @@ final class AppSettings {
         }
         if cutJumpBackSeconds != preferences.cutJumpBackSeconds {
             cutJumpBackSeconds = preferences.cutJumpBackSeconds
+        }
+        if autoplayAfterCut != preferences.autoplayAfterCut {
+            autoplayAfterCut = preferences.autoplayAfterCut
         }
         if autoInputGainTargetDBFS != preferences.autoInputGainTargetDBFS {
             autoInputGainTargetDBFS = preferences.autoInputGainTargetDBFS

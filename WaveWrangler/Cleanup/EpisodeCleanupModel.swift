@@ -725,13 +725,13 @@ final class EpisodeCleanupModel {
         return true
     }
 
-    func seek(to time: Double) {
+    func seek(to time: Double, autoplay: Bool = false) {
         let resume = isPlaying || isPreparingPlayback
         guard previewSeek(to: time) else { return }
         if playhead < windowStart || playhead > windowStart + windowDuration {
             setWindow(start: playhead - windowDuration / 2, duration: windowDuration)
         }
-        if resume { play() }
+        if resume || (autoplay && playhead < bounds.upperBound) { play() }
     }
 
     func timelineClick(at time: Double) {

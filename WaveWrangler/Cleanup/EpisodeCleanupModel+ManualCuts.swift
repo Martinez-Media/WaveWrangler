@@ -154,7 +154,9 @@ extension EpisodeCleanupModel {
         listening.selectionToolsPresented = true
         listening.selection = nil
         listening.selectedTranscriptText = nil
-        seek(to: cutTimeline.editedTime(forAlignedTime: cut.alignedStart) - AppSettings.shared.cutJumpBackSeconds)
+        let settings = AppSettings.shared
+        seek(to: cutTimeline.editedTime(forAlignedTime: cut.alignedStart) - settings.cutJumpBackSeconds,
+             autoplay: settings.autoplayAfterCut)
         message = "Cut applied across every aligned track, including hidden and muted tracks. Undo or Restore cut recovers the original audio."
     }
 

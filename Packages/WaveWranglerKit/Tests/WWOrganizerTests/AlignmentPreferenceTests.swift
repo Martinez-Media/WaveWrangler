@@ -5,6 +5,18 @@ import WWOrganizer
 
 @Suite("App-level alignment listening default")
 struct AlignmentPreferenceTests {
+    @Test func autoplayAfterCutIsOptInAndPersists() throws {
+        let name = "AutoplayAfterCutTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = AppPreferences(defaults: defaults)
+        #expect(!preferences.autoplayAfterCut)
+        preferences.autoplayAfterCut = true
+        #expect(AppPreferences(defaults: defaults).autoplayAfterCut)
+        preferences.autoplayAfterCut = false
+        #expect(!AppPreferences(defaults: defaults).autoplayAfterCut)
+    }
+
     @Test func cutJumpBackDefaultsPersistsAndRejectsInvalidStoredValues() throws {
         let name = "CutJumpBackPreferenceTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))

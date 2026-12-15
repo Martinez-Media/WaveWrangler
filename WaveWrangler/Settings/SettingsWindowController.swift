@@ -174,7 +174,9 @@ struct EditingSettingsView: View {
                 SettingsNumberControl(title: "Jump back before a new cut", unit: "seconds", value: $settings.cutJumpBackSeconds,
                     range: AppPreferences.cutJumpBackRange, identifier: "ww.settings.cutJumpBack",
                     precision: 2)
-                caption("After applying a cut, place the playhead this many seconds before its join. Default: 0.5 seconds. The playhead never moves before the timeline start. This does not change cut boundaries or audition lengths.")
+                Toggle("Autoplay after cut", isOn: $settings.autoplayAfterCut)
+                    .accessibilityIdentifier("ww.settings.autoplayAfterCut")
+                caption("After a cut, the playhead jumps back from the join (default: 0.5 seconds), no earlier than the timeline start. With autoplay on, playback starts there and continues through the edit.")
             }
         }
         .formStyle(.grouped)

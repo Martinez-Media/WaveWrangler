@@ -300,11 +300,16 @@ struct ManualCutsHostedTests {
         }
     }
 
-    @Test(arguments: [0.5, 2.0])
-    func sameRippleFramesReachPrimariesBackupsAndBothListeningPaths(jumpBack: Double) async throws {
+    @Test(arguments: [(0.5, false), (2.0, true)])
+    func sameRippleFramesReachPrimariesBackupsAndBothListeningPaths(jumpBack: Double, autoplay: Bool) async throws {
         let priorJumpBack = AppSettings.shared.cutJumpBackSeconds
+        let priorAutoplay = AppSettings.shared.autoplayAfterCut
         AppSettings.shared.cutJumpBackSeconds = jumpBack
-        defer { AppSettings.shared.cutJumpBackSeconds = priorJumpBack }
+        AppSettings.shared.autoplayAfterCut = autoplay
+        defer {
+            AppSettings.shared.cutJumpBackSeconds = priorJumpBack
+            AppSettings.shared.autoplayAfterCut = priorAutoplay
+        }
         let f = try await AlignmentWaveformRetentionHostedTests().fixture(cleanupPrimaries: 1)
         defer { f.close() }
         f.model.placeGroupsAtSourceTime()
@@ -333,6 +338,9 @@ struct ManualCutsHostedTests {
         let cleanupPlayhead = cleanup.playhead
         #expect(alignmentPlayhead == expectedPlayhead && cleanupPlayhead == expectedPlayhead,
             "Use the configured jump-back interval, clamping at the timeline start.")
+        let started = cleanup.isPreparingPlayback || cleanup.isPlaying
+        #expect(started == autoplay)
+        if started { cleanup.stopPlayback() }
         try await f.document.save(to: #require(f.document.fileURL), ofType: DocumentTypes.show, for: .saveOperation)
         try await wait { f.document.verifiedModel == f.document.store.residentModel }
         let edited = f.document.store.residentModel

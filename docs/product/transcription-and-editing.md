@@ -99,6 +99,11 @@ Select a dialogue interval and use the scissors action, or choose **Auto Cut**
 on a review row to cut that row's current boundaries. Despite its name, Auto Cut
 is a deliberate action on that row, not permission to cut every suggestion.
 
+Turn on **Settings > Editing & Playback > Cut editing > Autoplay after cut**
+to hear each edit immediately. Playback starts at the jump-back position
+(0.5 seconds before the join by default) and continues until you pause or
+reach the end. Leave it off to move the playhead without starting playback.
+
 A synchronized cut removes the shared interval across aligned spoken tracks,
 keeping their conversation synchronized. Unpinned supplemental clips follow
 their timeline anchors; pinned clips retain their program positions.
