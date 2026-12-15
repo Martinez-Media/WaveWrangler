@@ -1,9 +1,11 @@
 # Mixer and production listening
 
-Select **Production Mix** in the control bar's **Mix/Source** menu, then press
-Play when judging the episode you intend to export. **Source Audition** is for
-inspecting recordings and alignment, not checking the production processing.
+Episodes start in **Source Audition** so you can inspect recordings and
+alignment. Select **Production Mix** in the control bar's **Source/Mix** menu
+to hear production processing and judge the episode you intend to export.
 Switching modes stops the current audition; selecting a mode does not start it.
+WaveWrangler remembers your menu choice for each episode on this Mac, even
+after you quit. Listening to removed audio does not change that preference.
 
 ![Speaker and Audio Track strips, insert slots, and the Master strip](../assets/screenshots/mixer.png)
 

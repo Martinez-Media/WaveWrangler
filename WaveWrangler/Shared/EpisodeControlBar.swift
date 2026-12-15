@@ -111,10 +111,10 @@ struct EpisodeControlBar: View {
 
     private var listeningMode: some View {
         Menu {
-            Button("Production Mix") { model.selectProductionMix() }
-                .accessibilityIdentifier("ww.audioWorkspace.playMix")
             Button("Source Audition") { model.selectSourceAudition() }
                 .accessibilityIdentifier("ww.audioWorkspace.sourceAudition")
+            Button("Production Mix") { model.selectProductionMix() }
+                .accessibilityIdentifier("ww.audioWorkspace.playMix")
         } label: {
             Label(model.listening.usesProductionMix ? "Mix" : "Source",
                   systemImage: model.listening.usesProductionMix ? "waveform" : "ear")

@@ -786,6 +786,8 @@ struct AlignmentWaveformView: View {
                 if cleanup?.selectedFiller == nil,
                    tracks.contains(where: { $0.id == activeSourceID }) {
                     selectionOverlay
+                } else {
+                    extendedSelectionRails
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -1010,6 +1012,8 @@ struct AlignmentWaveformView: View {
                     if cleanup?.selectedFiller == nil,
                        track.id == activeSourceID {
                         selectionOverlay
+                    } else {
+                        extendedSelectionRails
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -1104,6 +1108,14 @@ struct AlignmentWaveformView: View {
         }
         Divider()
         headerCustomization
+    }
+
+    @ViewBuilder private var extendedSelectionRails: some View {
+        if let range = model.listening.extendedSelection, !model.isSourceTimePreview,
+           cleanup?.selectedFiller == nil, cleanup?.selectedManualCut == nil, cleanup?.selectedSpeakerMute == nil {
+            AudioTimelineSelectionRails(range: range, start: model.waveformStartSeconds,
+                                        duration: model.waveformDurationSeconds)
+        }
     }
 
     private var selectionOverlay: some View {

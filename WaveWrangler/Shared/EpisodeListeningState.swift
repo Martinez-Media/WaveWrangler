@@ -14,6 +14,7 @@ final class EpisodeListeningState {
 
     func restoreWorkspace(from store: EpisodeWorkspaceViewStore) {
         workspace = store.load() ?? EpisodeWorkspaceViewState()
+        usesProductionMix = workspace.prefersProductionMix
         viewStore = store
     }
 
@@ -44,13 +45,30 @@ final class EpisodeListeningState {
     }
 
     var playback = EpisodePlaybackState()
-    var usesProductionMix = true
+    var usesProductionMix = false
+
+    func selectListeningMode(productionMix: Bool) {
+        usesProductionMix = productionMix
+        workspace.prefersProductionMix = productionMix
+    }
+
     var tool = Tool.select
     var commandTool = Tool.move
     private(set) var commandHeld = false
+    private(set) var optionHeld = false
     var effectiveTool: Tool { commandHeld ? commandTool : tool }
 
     func updateCommandModifier(_ held: Bool) { commandHeld = held }
+
+    func updateToolModifiers(_ flags: NSEvent.ModifierFlags) {
+        updateCommandModifier(flags.contains(.command))
+        optionHeld = flags.contains(.option)
+    }
+
+    var extendedSelection: ClosedRange<Double>? {
+        guard optionHeld, effectiveTool == .select, selectionToolsPresented else { return nil }
+        return selection
+    }
 
     @discardableResult
     func applyListeningPreset(_ policy: EditingPlaybackPolicy, in episode: Episode) throws -> Bool {
@@ -155,6 +173,28 @@ final class EpisodeListeningState {
     }
 }
 
+struct AudioTimelineSelectionRails: View {
+    let range: ClosedRange<Double>
+    let start: Double
+    let duration: Double
+
+    var body: some View {
+        Canvas { context, size in
+            guard duration > 0 else { return }
+            for time in [range.lowerBound, range.upperBound] {
+                let x = (time - start) / duration * size.width
+                guard x >= 0, x <= size.width else { continue }
+                var rail = Path()
+                rail.move(to: CGPoint(x: x, y: 0))
+                rail.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(rail, with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct AudioTimelineSelectionOverlay: View {
     @Bindable var listening: EpisodeListeningState
     let start: Double
@@ -179,18 +219,7 @@ struct AudioTimelineSelectionOverlay: View {
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                         if editable {
-                            Canvas { context, size in
-                                for time in [range.lowerBound, range.upperBound] {
-                                    let x = (time - start) / duration * size.width
-                                    var rail = Path()
-                                    rail.move(to: CGPoint(x: x, y: 0))
-                                    rail.addLine(to: CGPoint(x: x, y: size.height))
-                                    context.stroke(rail, with: .color(.accentColor),
-                                                   style: StrokeStyle(lineWidth: 1.5, dash: [2, 3]))
-                                }
-                            }
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                            AudioTimelineSelectionRails(range: range, start: start, duration: duration)
                             handle(.start, range: range, size: geometry.size)
                             handle(.end, range: range, size: geometry.size)
                         }

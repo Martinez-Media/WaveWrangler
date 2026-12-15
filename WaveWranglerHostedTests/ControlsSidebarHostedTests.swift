@@ -117,6 +117,23 @@ struct ControlsSidebarHostedTests {
         #expect(listening.playback == current, "An unavailable preset cannot silently change listening.")
     }
 
+    @Test func optionExtendsLiveSelectionWithoutChangingItsEdgesOrTool() throws {
+        let listening = EpisodeListeningState()
+        let monitor = TimelineToolModifierMonitor.MonitorView(listening: listening)
+        defer { monitor.stop() }
+        listening.select(from: 4, to: 2, within: 0...10)
+        #expect(listening.extendedSelection == nil)
+        monitor.process(try flags(.option))
+        #expect(listening.extendedSelection == 2...4)
+        listening.select(from: 4, to: 1, within: 0...10)
+        #expect(listening.extendedSelection == 1...4)
+        monitor.process(try flags([]))
+        #expect(listening.extendedSelection == nil && listening.selection == 1...4)
+        monitor.process(try flags(.option))
+        monitor.updateListening(EpisodeListeningState())
+        #expect(listening.extendedSelection == nil && listening.effectiveTool == .select)
+    }
+
     @Test func modifierMonitorRebindsWithoutRetainingAnotherEpisodesCommandState() throws {
         let first = EpisodeListeningState()
         let second = EpisodeListeningState()

@@ -458,6 +458,7 @@ struct AudioClipEditorHostedTests {
         let frames = try #require(f.editor.production?.episodeFrames)
         #expect(Double(frames.lowerBound) / 48_000 == start)
         if sourceAudition { f.model.selectSourceAudition() }
+        else { f.model.selectProductionMix() }
         f.model.waveformStartSeconds = -10
         f.model.seekEnabledTracks(to: 0.75)
         f.model.stopEnabledTracks()

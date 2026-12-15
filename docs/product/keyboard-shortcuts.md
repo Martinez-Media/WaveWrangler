@@ -50,6 +50,10 @@ handle, or other control owning the key:
 | Audition Selection | Command-Return |
 | Stop Audition | Escape |
 
+Hold **Option** while dragging or adjusting a Pointer selection to see both
+edges across tracks. Release Option to hide the extra guides without moving
+the selection.
+
 With the selection toolbar open, **Play** and **Space** play from the start of
 the selected range to its end. **Shift-Space** adds up to half a second on
 each side. Dismiss the selection to play from the playhead again.

@@ -33,7 +33,7 @@ struct TimelineToolControls: View {
                     in: RoundedRectangle(cornerRadius: 5))
         .help(command
               ? "Hold Command to use \(selection.wrappedValue.rawValue); release to restore the primary tool."
-              : "Automation moves fade points horizontally and flat levels vertically. Pointer selects intervals; Move recorder respects locks. Reviewed and Reject act on filler regions.")
+              : "Pointer selects intervals. Hold Option to show selection edges across all tracks. Automation moves fade points horizontally and flat levels vertically. Move recorder respects locks. Reviewed and Reject act on filler regions.")
     }
 }
 
@@ -71,20 +71,20 @@ struct TimelineToolModifierMonitor: NSViewRepresentable {
             resignObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: window, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.listening.updateCommandModifier(false) }
+                MainActor.assumeIsolated { self?.listening.updateToolModifiers([]) }
             }
         }
 
         func process(_ event: NSEvent) {
-            listening.updateCommandModifier(event.modifierFlags.contains(.command))
+            listening.updateToolModifiers(event.modifierFlags)
         }
 
         func updateListening(_ value: EpisodeListeningState) {
             guard listening !== value else { return }
-            listening.updateCommandModifier(false)
+            listening.updateToolModifiers([])
             listening = value
-            listening.updateCommandModifier(window?.isKeyWindow == true && window?.attachedSheet == nil
-                && NSEvent.modifierFlags.contains(.command))
+            listening.updateToolModifiers(window?.isKeyWindow == true && window?.attachedSheet == nil
+                ? NSEvent.modifierFlags : [])
         }
 
         func stop() {
@@ -92,7 +92,7 @@ struct TimelineToolModifierMonitor: NSViewRepresentable {
             if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
             monitor = nil
             resignObserver = nil
-            listening.updateCommandModifier(false)
+            listening.updateToolModifiers([])
         }
     }
 }

@@ -499,6 +499,7 @@ struct MixerHostedTests {
 
     func ready(durationSeconds: Int = 4) async throws -> AlignmentWaveformRetentionHostedTests.Fixture {
         let f = try await AlignmentWaveformRetentionHostedTests().fixture(cleanupPrimaries: 1, durationSeconds: durationSeconds)
+        f.model.selectProductionMix()
         f.model.placeGroupsAtSourceTime()
         try await wait { !f.model.isWorking && f.document.verifiedModel == f.document.store.residentModel
             && !f.model.isLoadingWaveforms && !f.model.waveformNeedsRefreshAfterSave }

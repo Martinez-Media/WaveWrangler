@@ -30,11 +30,16 @@ struct EpisodeWorkspaceViewTests {
         view.collapsedSpeakers = [SpeakerID()]
         view.collapsedRecorders = [RecorderGroupID()]
         listening.workspace = view
+        listening.selectListeningMode(productionMix: false)
         state.workspaceInspector = .transcript
         state.recordingsPresented = true
         state.inspectorPresented = false
         let saved = listening.workspace
+        EpisodeWorkspaceViewStore.flushPending()
         let reopened = ShowWindowState(store: ShowDocumentStore(model: model), episodeID: episode.id)
+        let restored = reopened.listeningState(for: episode.id)
+        #expect(!restored.usesProductionMix)
+        #expect(!reopened.listeningState(for: other.id).usesProductionMix)
         #expect(reopened.listeningState(for: episode.id).workspace == saved)
         #expect(reopened.bottomPaneContent == .recordings && reopened.bottomPanePresented && !reopened.reviewPanelPresented)
         #expect(reopened.workspaceInspector == .transcript && !reopened.inspectorPresented && reopened.recordingsPresented)
@@ -44,6 +49,13 @@ struct EpisodeWorkspaceViewTests {
         let differentShow = ShowWindowState(store: ShowDocumentStore(model: ShowDocumentModel(
             show: Show(title: "Different"), episodes: [episode])), episodeID: episode.id)
         #expect(differentShow.listeningState(for: episode.id).workspace == EpisodeWorkspaceViewState())
+        restored.selectListeningMode(productionMix: true)
+        restored.usesProductionMix = false
+        restored.workspace.playheadSeconds = 4
+        EpisodeWorkspaceViewStore.flushPending()
+        let next = ShowWindowState(store: ShowDocumentStore(model: model), episodeID: episode.id)
+        #expect(next.listeningState(for: episode.id).usesProductionMix,
+                "Temporary source auditions must not replace an explicit Production Mix choice.")
     }
 
     @Test func legacyEpisodeViewsDefaultToFollowAndDoNotLoseOtherChoices() throws {
@@ -55,12 +67,14 @@ struct EpisodeWorkspaceViewTests {
         var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         object.removeValue(forKey: "fillSpace")
         object.removeValue(forKey: "followPlayhead")
+        object.removeValue(forKey: "prefersProductionMix")
         object.removeValue(forKey: "reviewPanelPresented")
         object.removeValue(forKey: "reviewPanelHeight")
         object.removeValue(forKey: "bottomPaneContent")
         let decoded = try JSONDecoder().decode(EpisodeWorkspaceViewState.self,
             from: JSONSerialization.data(withJSONObject: object))
         #expect(decoded == view && decoded.followPlayhead && !decoded.fillSpace)
+        #expect(!decoded.prefersProductionMix)
         #expect(decoded.isValid)
         object["inspector"] = "Transcript & review"
         let legacyReview = try JSONDecoder().decode(EpisodeWorkspaceViewState.self,

@@ -55,7 +55,8 @@ Inline selection/cut toolbars scale controls, spacing, chrome and reserved layou
 by 1.2, including the narrow-track filler layout breakpoint. Placement clamps the
 scaled width to the visible track. Attach hover help to individual actions, not
 the containing toolbar, so cut review, restoration and deselection do not inherit
-selection-audition instructions.
+selection-audition instructions. Option extends the Pointer selection's
+display-time rails across tracks without copying the handles or changing the edit.
 
 ## Anchors, pins and insertions
 
@@ -222,7 +223,9 @@ The primary display accepts signed `HH:MM:SS.mmm` or seconds. Changing a clock
 does not seek or move media. Source Audition is labeled Source Time; expanded
 review coordinates are not production clock inputs.
 
-Production Mix is the default listening mode. Playback/selection/cycles respect
+Source Audition is the default for new and legacy workspace views. Restore the
+last explicit Mix/Source choice per show and episode on this Mac. Diagnostic
+playback changes the live route, not that preference. Production playback/selection/cycles respect
 Episode Start/End including deliberately included silence. Hear Removed Audio
 and Hear Cut with Context explicitly choose diagnostic Source Audition and reveal
 only that cut; saved state and other cuts remain intact.

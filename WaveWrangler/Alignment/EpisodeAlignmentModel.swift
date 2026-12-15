@@ -1896,13 +1896,13 @@ final class EpisodeAlignmentModel {
 
     func selectSourceAudition() {
         stopAudition()
-        listening.usesProductionMix = false
+        listening.selectListeningMode(productionMix: false)
         listeningMode = .sourceAudition
     }
 
     func selectProductionMix() {
         stopAudition()
-        listening.usesProductionMix = true
+        listening.selectListeningMode(productionMix: true)
         listeningMode = .productionMix
     }
 

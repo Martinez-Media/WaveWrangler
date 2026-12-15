@@ -80,6 +80,11 @@ struct AudioClipTrackView: View {
                     }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                .overlay {
+                    if let range = listening?.extendedSelection {
+                        AudioTimelineSelectionRails(range: range, start: start, duration: duration)
+                    }
+                }
                 .clipped()
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                     editor.trackFrames[track.id] = $0

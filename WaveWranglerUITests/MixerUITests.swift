@@ -19,6 +19,10 @@ final class MixerUITests: XCTestCase {
         app.launch()
         app.activate()
         XCTAssertTrue(app.buttons["ww.mixer.toggle"].waitForExistence(timeout: 20), app.debugDescription)
+        let mode = app.descendants(matching: .any)["ww.controlBar.listeningMode"].firstMatch
+        XCTAssertEqual(mode.value as? String, "Source Audition")
+        mode.click()
+        app.menuItems["ww.audioWorkspace.playMix"].click()
         return app
     }
 
