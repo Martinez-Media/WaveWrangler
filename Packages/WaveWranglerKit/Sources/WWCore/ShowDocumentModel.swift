@@ -11,7 +11,8 @@ public enum SchemaVersion {
     /// An embedded map's `timeMapSchemaVersion` is part of this schema: a time-map schema bump requires a show
     /// schema bump (pinned by `AlignmentPersistenceTests.schemaVersionsArePinned`).
     /// Schema 16 adds portable mixer presets and defaults.
-    public static let show = 16
+    /// Schema 17 adds phrase vocabularies and multi-word filler provenance.
+    public static let show = 17
     /// Canonical library document payload (`LibraryModel`).
     /// 2: adds `libraryID`. Schema 1 libraries are upgraded with a derived, stable ID (see WWPersistence
     /// `LibraryCoder`); the original bytes are kept as a backup before the first schema 2 publication.

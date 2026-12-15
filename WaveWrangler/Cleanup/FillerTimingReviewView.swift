@@ -160,8 +160,8 @@ private struct FillerTimingRegionView: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: lo)
-                .help("\(review.word?.text ?? "Manual filler") · \(review.status) · audible-word timing, not cut boundaries")
-                .accessibilityLabel("\(review.word?.text ?? "Manual filler"), \(review.status), audible-word timing")
+                .help("\(review.detectedText ?? "Manual filler") · \(review.status) · audible timing, not cut boundaries")
+                .accessibilityLabel("\(review.detectedText ?? "Manual filler"), \(review.status), audible timing")
                 .accessibilityValue(String(format: "%.6f to %.6f aligned seconds", bounds.alignedStart, bounds.alignedEnd))
                 .accessibilityIdentifier("ww.cleanup.filler.\(review.id)")
             }
@@ -187,7 +187,7 @@ private struct FillerTimingRegionView: View {
                         .frame(width: detail == .dot ? 8 : 18, height: 18)
                 }
                 .buttonStyle(.plain).offset(x: lo - (detail == .dot ? 4 : 9))
-                .accessibilityLabel("\(review.word?.text ?? "Manual filler"), \(review.status). Select to review; zoom in for timing handles.")
+                .accessibilityLabel("\(review.detectedText ?? "Manual filler"), \(review.status). Select to review; zoom in for timing handles.")
                 .accessibilityValue(String(format: "%.6f to %.6f aligned seconds", bounds.alignedStart, bounds.alignedEnd))
                 .accessibilityIdentifier("ww.cleanup.filler.\(review.id)")
             }

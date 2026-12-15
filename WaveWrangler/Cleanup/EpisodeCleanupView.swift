@@ -630,7 +630,7 @@ struct CleanupInspectorView: View {
             }
             if !hasFocusedReview { FillerTimingReviewSummary(model: model) }
             if let review = model.selectedFiller {
-                Text("\(review.word?.text ?? "Manual filler") · \(review.status)")
+                Text("\(review.detectedText ?? "Manual filler") · \(review.status)")
                     .font(.callout.weight(.semibold))
                 Text("\(AlignmentPresentation.formatTime(review.bounds.alignedStart)) – \(AlignmentPresentation.formatTime(review.bounds.alignedEnd))")
                     .font(.caption.monospacedDigit())

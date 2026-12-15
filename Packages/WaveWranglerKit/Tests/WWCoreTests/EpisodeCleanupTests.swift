@@ -4,12 +4,39 @@ import WWCore
 
 @Suite("Episode cleanup range and transcript state")
 struct EpisodeCleanupTests {
+    @Test func fillerPhrasesPreferLongestTimedMatchAndRefuseGaps() throws {
+        func word(_ text: String, _ start: Int64) -> TranscriptWord {
+            .init(text: text, sourceStartFrame: start, sourceEndFrame: start + 4_800,
+                  alignedStart: Double(start) / 48_000, alignedEnd: Double(start + 4_800) / 48_000)
+        }
+        let tokens = [word("You,", 0), word("KNOW", 4_800), word("what", 9_600), word("um", 14_400),
+                      word("you", 19_200), word("know", 60_000), word("you know", 70_000)]
+        var transcript = SpeakerTranscript(speaker: SpeakerID(), primary: .init(sourceID: SourceID(), statedChannel: 0),
+            sourceRate: 48_000, sourceIdentity: String(repeating: "a", count: 64), alignmentRevision: 1,
+            model: "fixture", workingRange: nil, words: tokens)
+        let words = try FillerWords(["you know", "you know what", "um"])
+        let reviews = FillerTimingReview.detections(in: transcript, words: words)
+        #expect(reviews.map(\.detectedText) == ["You, KNOW what", "um", "you know"])
+        let first = try #require(reviews.first)
+        #expect(first.bounds.sourceEndFrame == 14_400)
+        let valid = reviews.allSatisfy(\.isValid)
+        #expect(valid)
+        #expect(first.matches(transcript))
+        let decoded = try JSONDecoder().decode(FillerTimingReview.self, from: JSONEncoder().encode(first))
+        #expect(decoded == first)
+        transcript.words.swapAt(1, 2)
+        #expect(!first.matches(transcript))
+        #expect(!FillerWords.defaults.hasPhrases)
+    }
+
     @Test func configuredWordsNormalizeMatchWholeWordsAndInheritBySpeaker() throws {
         let words = try FillerWords(text: " Like, UM\nlike, (Éh)")
         #expect(words.words == ["like", "um", "éh"])
         #expect(words.contains("“LIKE!”"))
         #expect(!words.contains("likely") && !words.contains("um-hum"))
-        for invalid in ["you know", "uh2", "um-hum", String(repeating: "a", count: 65)] {
+        let phrase = try FillerWords(text: " You   KNOW ")
+        #expect(phrase.words == ["you know"])
+        for invalid in ["uh2", "um-hum", String(repeating: "a", count: 65)] {
             #expect(throws: DomainError.invalidFillerWords) { try FillerWords(text: invalid) }
         }
         let speaker = Speaker(name: "Host")

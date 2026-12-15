@@ -64,7 +64,9 @@ apply throughout the show and take precedence over show words, which take
 precedence over app defaults. Each override replaces the inherited list rather
 than adding to it. **Use Show Defaults** / **Use App Defaults** restores inheritance.
 
-Enter single words separated by commas or new lines, then choose **Apply Words**.
+Enter words or phrases, such as `you know`, separated by commas or new lines,
+then choose **Apply Words**. Phrases match adjacent timed words from the same
+speaker, even across transcription chunks, but not across a pause over half a second.
 Matching ignores case and surrounding punctuation. Phrases are not supported;
 an empty override turns off automatic suggestions at that scope.
 Invalid Apply keeps the draft, returns focus to the words field, and exposes

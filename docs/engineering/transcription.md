@@ -109,7 +109,10 @@ running inference, or altering transcripts/reviews/cuts. Explicit **Find Filler
 Candidates** refreshes only unjudged, non-cut-linked pending detections whose
 captured vocabulary differs, preserving manual, adjusted, reviewed, rejected
 and cut-linked intervals. Identical rescans preserve review identities.
-New `configured-whole-words/2` detections capture their exact vocabulary;
+`configured-whole-words/2` detections capture their exact vocabulary.
+`configured-filler-phrases/3` also captures adjacent timed transcript tokens
+for phrase matches. Scanning the assembled speaker transcript allows matches
+across inference chunks. Longest matches win, and gaps over 0.5 s refuse;
 legacy `exact-hesitations/1:um,uh,erm,er` provenance remains valid.
 Transcription captures effective words at job start and refuses publication
 after relevant show/speaker override changes; app default edits apply to the

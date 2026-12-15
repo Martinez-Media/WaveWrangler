@@ -6,12 +6,13 @@ rebuildable. Originals remain immutable throughout import, editing and export.
 
 ## Canonical formats and migration
 
-The current show schema is **16**, library schema **2**
+The current show schema is **17**, library schema **2**
 (`WWCore/ShowDocumentModel.swift`). Show additions include the mixer (9),
 supplemental audio (10), production bounds (11), rack positions (12),
 speaker mutes (13), publication metadata/artwork (14), and scoped filler-word
 configuration with captured detection vocabulary (15), and show-owned mixer
-preset banks and defaults (16). Schema 14 and 15 packages require a consented
+preset banks and defaults (16), and filler phrase vocabularies and provenance (17).
+Schema 14–16 packages require a consented
 upgrade with an exact-byte backup; upgrading does not invent presets or defaults.
 Embedded time-map format changes require a show schema bump too.
 

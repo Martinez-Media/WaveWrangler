@@ -47,14 +47,14 @@ struct FillerWordsPersistenceTests {
             files: [digest: catalog]))
     }
 
-    @Test(arguments: [1, 2], [14, 15])
+    @Test(arguments: [1, 2], [14, 15, 16])
     func explicitUpgradePreservesOriginalBytesAndAllExistingFields(storage: Int, schema: Int) throws {
         let directory = TempDirectory()
         let url = directory.url.appending(path: "Previous.wwshow")
         let ops = LocalFileOperations()
         let original = try previousPackage(storage: storage, schema: schema)
         try ops.writeNew(original, to: url)
-        #expect(throws: PersistenceError.unsupportedOlderSchema(found: schema, minimum: 16)) {
+        #expect(throws: PersistenceError.unsupportedOlderSchema(found: schema, minimum: 17)) {
             try ShowPackageCoder().decode(original)
         }
         let recovery = RecoveryStore(root: directory.sub("recovery"))

@@ -58,7 +58,7 @@ extension EpisodeCleanupModel {
                 : review.decision == .rejected ? .rejected : review.decision == .pending ? .pending : .reviewed
             return FillerReviewRow(id: review.id, speakerID: review.speaker,
                 speaker: state.store.residentModel.speaker(review.speaker)?.name ?? "Removed speaker",
-                phrase: review.word?.text ?? "Manual interval",
+                phrase: review.detectedText ?? "Manual interval",
                 status: category == .reviewed && review.isAdjusted ? "Adjusted" : category.rawValue,
                 category: category, start: review.bounds.alignedStart, end: review.bounds.alignedEnd,
                 issue: issue, cutID: cut?.id)

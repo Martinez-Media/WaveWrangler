@@ -40,11 +40,11 @@ struct FillerWordsInput: View {
     @State private var error: String?
     @FocusState private var wordsFocused: Bool
 
-    private let guidance = "Whole words only, separated by commas or new lines. Matching ignores case and surrounding punctuation. An empty list turns off suggestions."
+    private let guidance = "Separate words or phrases with commas or new lines, for example: um, you know. Matching ignores case and surrounding punctuation. An empty list turns off suggestions."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Words separated by commas", text: $draft, axis: .vertical)
+            TextField("Words or phrases separated by commas", text: $draft, axis: .vertical)
                 .lineLimit(2...4)
                 .textFieldStyle(.roundedBorder)
                 .focused($wordsFocused)
@@ -78,7 +78,7 @@ struct FillerWordsInput: View {
             apply(words)
             error = nil
         } catch {
-            let message = "Enter up to 128 single words (letters only, at most 64 UTF-8 bytes each). Phrases are not supported."
+            let message = "Enter up to 128 words or phrases (letters and spaces, at most 64 UTF-8 bytes per entry)."
             if self.error != message { AccessibilityNotification.Announcement(message).post() }
             self.error = message
             wordsFocused = true

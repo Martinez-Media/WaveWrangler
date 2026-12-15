@@ -1,6 +1,6 @@
 import Foundation
 
-/// A bounded, canonical whole-word vocabulary. Empty explicitly disables automatic suggestions.
+/// A bounded vocabulary of whole words and phrases. Empty disables suggestions.
 public struct FillerWords: Sendable, Equatable, Codable {
     public let words: [String]
 
@@ -15,7 +15,7 @@ public struct FillerWords: Sendable, Equatable, Codable {
         words = try container.decode([String].self, forKey: .words)
         guard isValid else {
             throw DecodingError.dataCorruptedError(forKey: .words, in: container,
-                debugDescription: "Filler words must be a sorted unique list of up to 128 normalized single words.")
+                debugDescription: "Filler entries must be a sorted unique list of up to 128 normalized words or phrases.")
         }
     }
 
@@ -35,14 +35,16 @@ public struct FillerWords: Sendable, Equatable, Codable {
         words.count <= 128 && words == Array(Set(words)).sorted()
             && words.allSatisfy {
                 !$0.isEmpty && $0.utf8.count <= 64 && $0 == Self.normalized($0)
-                    && $0.unicodeScalars.allSatisfy { CharacterSet.letters.union(.nonBaseCharacters).contains($0) }
+                    && $0.unicodeScalars.allSatisfy { $0 == " " || CharacterSet.letters.union(.nonBaseCharacters).contains($0) }
             }
     }
 
     public func contains(_ text: String) -> Bool { words.contains(Self.normalized(text)) }
+    public var hasPhrases: Bool { words.contains { $0.contains(" ") } }
 
-    private static func normalized(_ text: String) -> String {
+    fileprivate static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
             .lowercased(with: Locale(identifier: "en_US_POSIX")).precomposedStringWithCanonicalMapping
     }
 }
@@ -107,6 +109,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
     public let alignmentRevision: Int
     public let transcriptID: UUID?
     public let word: TranscriptWord?
+    public let phraseWords: [TranscriptWord]?
     public let modelRecipe: String?
     public let analyzedRange: EpisodeWorkingRange?
     public let detectorRecipe: String?
@@ -118,7 +121,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
 
     public init(id: UUID = UUID(), origin: FillerReviewOrigin, speaker: SpeakerID,
                 primary: ChannelReference, sourceRate: Int, sourceIdentity: String, alignmentRevision: Int,
-                transcriptID: UUID? = nil, word: TranscriptWord? = nil, modelRecipe: String? = nil,
+                transcriptID: UUID? = nil, word: TranscriptWord? = nil, phraseWords: [TranscriptWord]? = nil, modelRecipe: String? = nil,
                 analyzedRange: EpisodeWorkingRange? = nil, detectorRecipe: String? = nil, detectorWords: FillerWords? = nil,
                 initialBounds: FillerTimingBounds, detectedBounds: FillerTimingBounds? = nil,
                 humanBounds: FillerTimingBounds? = nil, decision: FillerReviewDecision = .pending) {
@@ -131,6 +134,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
         self.alignmentRevision = alignmentRevision
         self.transcriptID = transcriptID
         self.word = word
+        self.phraseWords = phraseWords
         self.modelRecipe = modelRecipe
         self.analyzedRange = analyzedRange
         self.detectorRecipe = detectorRecipe
@@ -142,6 +146,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
     }
 
     public var bounds: FillerTimingBounds { humanBounds ?? initialBounds }
+    public var detectedText: String? { phraseWords?.map(\.text).joined(separator: " ") ?? word?.text }
     public var isAdjusted: Bool { humanBounds.map { $0 != initialBounds } ?? false }
     public var retainsUserJudgment: Bool {
         origin == .manual || decision != .pending || humanBounds != nil
@@ -176,11 +181,20 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
               word == nil || transcriptID != nil else { return false }
         switch origin {
         case .detected:
+            if detectorRecipe == Self.phraseDetectorVersion {
+                guard let word, let detectorWords, detectorWords.hasPhrases else { return false }
+                let captured = phraseWords ?? [word]
+                let text = captured.map { FillerWords.normalized($0.text) }.joined(separator: " ")
+                guard captured.first == word, text.contains(" ") == (phraseWords != nil),
+                      detectorWords.words.contains(text), let bounds = Self.phraseBounds(captured) else { return false }
+                return transcriptID != nil && bounds == initialBounds && detectedBounds == bounds
+            }
+            guard phraseWords == nil else { return false }
             let recognized: Bool
             if detectorRecipe == Self.detectorVersion, detectorWords == nil {
                 recognized = Self.isHesitation(word?.text ?? "")
             } else if detectorRecipe == Self.configuredDetectorVersion, let detectorWords, detectorWords.isValid {
-                recognized = detectorWords.contains(word?.text ?? "")
+                recognized = !detectorWords.hasPhrases && detectorWords.contains(word?.text ?? "")
             } else {
                 recognized = false
             }
@@ -188,7 +202,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
                 && word.flatMap(FillerTimingBounds.init(word:)) == detectedBounds
                 && detectedBounds == initialBounds
         case .manual:
-            return detectedBounds == nil && detectorRecipe == nil && detectorWords == nil
+            return phraseWords == nil && detectedBounds == nil && detectorRecipe == nil && detectorWords == nil
         }
     }
 
@@ -201,6 +215,20 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
 
     public static let detectorVersion = "exact-hesitations/1:um,uh,erm,er"
     public static let configuredDetectorVersion = "configured-whole-words/2"
+    public static let phraseDetectorVersion = "configured-filler-phrases/3"
+
+    private static func phraseBounds(_ words: [TranscriptWord]) -> FillerTimingBounds? {
+        guard (1...32).contains(words.count), Set(words.map(\.id)).count == words.count else { return nil }
+        let bounds = words.compactMap(FillerTimingBounds.init(word:))
+        guard bounds.count == words.count, let first = bounds.first, let last = bounds.last,
+              zip(bounds, bounds.dropFirst()).allSatisfy({ a, b in
+                  b.sourceStartFrame >= a.sourceStartFrame && b.sourceEndFrame > a.sourceEndFrame
+                      && b.alignedStart >= a.alignedStart && b.alignedEnd > a.alignedEnd
+                      && b.alignedStart - a.alignedEnd <= 0.5
+              }) else { return nil }
+        return .init(sourceStartFrame: first.sourceStartFrame, sourceEndFrame: last.sourceEndFrame,
+                     alignedStart: first.alignedStart, alignedEnd: last.alignedEnd)
+    }
 
     public static func isHesitation(_ text: String) -> Bool {
         let token = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).lowercased()
@@ -209,20 +237,50 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
 
     public static func detections(in transcript: SpeakerTranscript, words: FillerWords = .defaults) -> [Self] {
         guard transcript.isValid, words.isValid else { return [] }
-        return transcript.words.compactMap { word in
-            guard words.contains(word.text), let bounds = FillerTimingBounds(word: word) else { return nil }
-            return Self(origin: .detected, speaker: transcript.speaker, primary: transcript.primary,
+        let phrases = words.words.filter { $0.contains(" ") }
+        let prefixes = Set(phrases.flatMap { phrase in phrase.indices.filter { phrase[$0] == " " }.map { String(phrase[..<$0]) } })
+        let vocabulary = Set(words.words)
+        var result: [Self] = []
+        var index = 0
+        while index < transcript.words.count {
+            let word = transcript.words[index]
+            var best: (bounds: FillerTimingBounds, phrase: [TranscriptWord]?, count: Int)?
+            let token = word.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            if !token.contains(where: \.isWhitespace), words.contains(token), let bounds = FillerTimingBounds(word: word) {
+                best = (bounds, nil, 1)
+            }
+            if !phrases.isEmpty {
+                var text = ""
+                for end in index..<min(index + 32, transcript.words.count) {
+                    let part = FillerWords.normalized(transcript.words[end].text)
+                    guard !part.isEmpty else { break }
+                    text += (text.isEmpty ? "" : " ") + part
+                    guard text.utf8.count <= 64, vocabulary.contains(text) || prefixes.contains(text) else { break }
+                    let captured = Array(transcript.words[index...end])
+                    guard let bounds = phraseBounds(captured) else { break }
+                    if text.contains(" "), vocabulary.contains(text) { best = (bounds, captured, captured.count) }
+                    if !prefixes.contains(text) { break }
+                }
+            }
+            guard let best else { index += 1; continue }
+            result.append(Self(origin: .detected, speaker: transcript.speaker, primary: transcript.primary,
                 sourceRate: transcript.sourceRate, sourceIdentity: transcript.sourceIdentity,
-                alignmentRevision: transcript.alignmentRevision, transcriptID: transcript.id, word: word,
+                alignmentRevision: transcript.alignmentRevision, transcriptID: transcript.id, word: word, phraseWords: best.phrase,
                 modelRecipe: transcript.model, analyzedRange: transcript.workingRange,
-                detectorRecipe: configuredDetectorVersion, detectorWords: words,
-                initialBounds: bounds, detectedBounds: bounds)
+                detectorRecipe: words.hasPhrases ? phraseDetectorVersion : configuredDetectorVersion, detectorWords: words,
+                initialBounds: best.bounds, detectedBounds: best.bounds))
+            index += best.count
         }
+        return result
     }
 
     /// Does not rebind by text or proximity when a transcript is replaced.
     public func matches(_ transcript: SpeakerTranscript) -> Bool {
-        matchesOrigin(of: transcript) && word.map { captured in transcript.words.contains(captured) } != false
+        guard matchesOrigin(of: transcript) else { return false }
+        if let phraseWords, let first = phraseWords.first, let index = transcript.words.firstIndex(of: first) {
+            return transcript.words.dropFirst(index).prefix(phraseWords.count).elementsEqual(phraseWords)
+        }
+        return phraseWords == nil && word.map { transcript.words.contains($0) } != false
     }
 
     public func matchesOrigin(of transcript: SpeakerTranscript) -> Bool {

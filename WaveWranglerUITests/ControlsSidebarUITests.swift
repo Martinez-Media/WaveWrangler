@@ -153,9 +153,9 @@ final class ControlsSidebarUITests: XCTestCase {
         XCTAssertTrue(speakerWords.waitForExistence(timeout: 5))
         speakerWords.click()
         speakerWords.typeKey("a", modifierFlags: .command)
-        speakerWords.typeText("you know")
+        speakerWords.typeText("uh2")
         app.buttons["ww.speaker.fillers.apply"].click()
-        XCTAssertTrue(app.staticTexts["Enter up to 128 single words (letters only, at most 64 UTF-8 bytes each). Phrases are not supported."]
+        XCTAssertTrue(app.staticTexts["Enter up to 128 words or phrases (letters and spaces, at most 64 UTF-8 bytes per entry)."]
             .waitForExistence(timeout: 5))
         speakerWords.click()
         speakerWords.typeKey("a", modifierFlags: .command)

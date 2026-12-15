@@ -71,11 +71,15 @@ extension EpisodeCleanupModel {
             }
             if let word = review.word {
                 if fillerWordIndex[transcriptID] == nil {
-                    fillerWordIndex[transcriptID] = Dictionary(uniqueKeysWithValues: transcript.words.map { ($0.id, $0) })
+                    fillerWordIndex[transcriptID] = Dictionary(uniqueKeysWithValues: transcript.words.enumerated().map {
+                        ($0.element.id, $0.offset)
+                    })
                     fillerWordPreparationCount += 1
                 }
-                guard fillerWordIndex[transcriptID]?[word.id] == word else {
-                    return "Captured word changed. Original review retained; no automatic reassociation."
+                let captured = review.phraseWords ?? [word]
+                guard let index = fillerWordIndex[transcriptID]?[word.id],
+                      transcript.words.dropFirst(index).prefix(captured.count).elementsEqual(captured) else {
+                    return "Captured words changed. Original review retained; no automatic reassociation."
                 }
             }
         }

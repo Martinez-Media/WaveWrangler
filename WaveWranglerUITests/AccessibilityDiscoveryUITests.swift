@@ -208,11 +208,11 @@ final class AccessibilityDiscoveryUITests: XCTestCase {
         let initial = field.value as? String
         field.click()
         field.typeKey("a", modifierFlags: .command)
-        field.typeText("you know")
+        field.typeText("uh2")
         app.buttons["\(identifier).apply"].click()
         let error = app.staticTexts["\(identifier).error"]
         XCTAssertTrue(error.waitForExistence(timeout: 5))
-        XCTAssertEqual(field.value as? String, "you know")
+        XCTAssertEqual(field.value as? String, "uh2")
         XCTAssertEqual(field.label, "Filler words, invalid entry")
         XCTAssertTrue(Acceptance.hasKeyboardFocus(field))
         record(app, "\(identifier)-validation", values: [

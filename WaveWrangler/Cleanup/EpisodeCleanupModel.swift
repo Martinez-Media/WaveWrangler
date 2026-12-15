@@ -97,7 +97,7 @@ final class EpisodeCleanupModel {
     @ObservationIgnored var fillerIndexedTranscripts: [SpeakerTranscript] = []
     @ObservationIgnored var fillerTranscriptIndex: [UUID: SpeakerTranscript] = [:]
     @ObservationIgnored var fillerActiveTranscriptIDs: Set<UUID> = []
-    @ObservationIgnored var fillerWordIndex: [UUID: [UUID: TranscriptWord]] = [:]
+    @ObservationIgnored var fillerWordIndex: [UUID: [UUID: Int]] = [:]
     @ObservationIgnored var fillerTranscriptPreparationCount = 0
     @ObservationIgnored var fillerWordPreparationCount = 0
     var isBusy = false

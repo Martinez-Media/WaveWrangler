@@ -47,6 +47,10 @@ extension ShowDocumentModel {
             || (expectedSchemaVersion < 15 && (show.fillerWords != nil || speakers.contains(where: { $0.fillerWords != nil }))) {
             issues.append(.init(.invalidCleanup, "Invalid or unsupported filler-word configuration"))
         }
+        if expectedSchemaVersion < 17 && (show.fillerWords?.hasPhrases == true
+            || speakers.contains(where: { $0.fillerWords?.hasPhrases == true })) {
+            issues.append(.init(.invalidCleanup, "Filler phrases require schema 17"))
+        }
         if schemaVersion != expectedSchemaVersion {
             issues.append(.init(.schemaVersionMismatch, "payload \(schemaVersion) != expected \(expectedSchemaVersion)"))
         }
@@ -64,6 +68,11 @@ extension ShowDocumentModel {
 
         let speakerIDs = Set(speakers.map(\.id))
         for episode in episodes {
+            if expectedSchemaVersion < 17, episode.cleanup?.fillerReviews?.contains(where: {
+                $0.phraseWords != nil || $0.detectorWords?.hasPhrases == true
+            }) == true {
+                issues.append(.init(.invalidCleanup, "Filler phrase detections require schema 17"))
+            }
             if expectedSchemaVersion < 15,
                episode.cleanup?.fillerReviews?.contains(where: { $0.detectorWords != nil }) == true {
                 issues.append(.init(.invalidCleanup, "Configured filler detection requires schema 15"))

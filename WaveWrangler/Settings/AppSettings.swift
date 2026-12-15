@@ -150,7 +150,7 @@ final class AppSettings {
             try preferences.setFillerWords(value)
             reloadFillerWords()
         } catch {
-            fillerWordsError = "Filler words could not be saved. Use up to 128 single words, each at most 64 UTF-8 bytes."
+            fillerWordsError = "Filler entries could not be saved. Use up to 128 words or phrases, each at most 64 UTF-8 bytes."
         }
     }
 

@@ -31,16 +31,16 @@ extension DocumentMigrator where Coder == ShowCatalogCoder {
     /// Register future package/model upgrades here with independent expectations. The shared migrator
     /// owns consent-time base checks, nonoverwriting backups and verified publication.
     public static func show(publisher: DocumentPublisher<ShowCatalogCoder>) -> Self {
-        let upgrades = [14, 15].map { schema in MigrationStep<ShowCatalog>(fromSchema: schema, migrate: { original in
+        let upgrades = [14, 15, 16].map { schema in MigrationStep<ShowCatalog>(fromSchema: schema, migrate: { original in
             let decoded = try ShowCatalogMigration.preview(original)
             return (try ShowCatalog(decoded.payload), decoded.revision)
         }, expectations: { original, catalog in
             do {
                 let before = try ShowCatalogMigration.original(original).payload
                 var after = try catalog.materializedModel()
-                guard after.schemaVersion == SchemaVersion.show, after.show.masterMixerPresets == nil,
-                      after.speakers.allSatisfy({ $0.mixerPresets == nil }) else {
-                    return ["Show upgrade invented mixer presets or used the wrong schema"]
+                guard after.schemaVersion == SchemaVersion.show,
+                      after.validationIssues().isEmpty else {
+                    return ["Show upgrade produced invalid content or used the wrong schema"]
                 }
                 after.schemaVersion = schema
                 return before == after ? [] : ["Show upgrade changed existing document content"]
