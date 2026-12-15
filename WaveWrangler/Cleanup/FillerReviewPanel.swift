@@ -323,10 +323,12 @@ struct FillerReviewPanel: View {
     }
 
     private var rows: [FillerReviewRow] {
-        model.reviewRows.filter {
+        let query = FillerWords.matchingText(model.reviewSearch)
+        return model.reviewRows.filter {
             (model.reviewSpeakerFilter == nil || $0.speakerID == model.reviewSpeakerFilter)
                 && (model.reviewStatusFilter == .all || $0.category == model.reviewStatusFilter)
                 && (model.reviewSearch.isEmpty || $0.phrase.localizedStandardContains(model.reviewSearch)
+                    || (!query.isEmpty && FillerWords.matchingText($0.phrase).localizedStandardContains(query))
                     || $0.speaker.localizedStandardContains(model.reviewSearch))
         }
     }

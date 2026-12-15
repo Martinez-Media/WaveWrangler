@@ -4,6 +4,32 @@ import WWCore
 
 @Suite("Episode cleanup range and transcript state")
 struct EpisodeCleanupTests {
+    @Test func loosePhraseScanPreservesOriginalTokensAndTiming() throws {
+        var sample = transcript()
+        sample.words = Array(sample.words.prefix(2))
+        sample.words[0].text = "you"
+        sample.words[1].text = "know,"
+        let words = try FillerWords(text: "er, erm, uh, um, you know")
+        let vocabulary = [sample.speaker: words]
+        let exact = EpisodeCleanup(transcripts: [sample]).proposingFillers(words: vocabulary, refreshingPending: true)
+        #expect(exact.fillerReviews?.map(\.detectedText) == ["you know,"])
+        sample.words.insert(TranscriptWord(text: "—"), at: 1)
+        sample.words[0].text = "“YOU\u{a0}"
+        let scan = EpisodeCleanup(transcripts: [sample]).proposingFillers(words: vocabulary, refreshingPending: true)
+        let review = try #require(scan.fillerReviews?.first)
+        #expect(review.phraseWords == sample.words)
+        #expect(review.bounds.alignedStart == 1 && review.bounds.alignedEnd == 1.75)
+        #expect(review.isValid && review.matches(sample))
+        #expect(scan.proposingFillers(words: vocabulary, refreshingPending: true) == scan)
+        sample.words[1].text = "really"
+        #expect(!review.matches(sample))
+        #expect(FillerTimingReview.detections(in: sample, words: words).isEmpty)
+        sample.words = Array(sample.words.prefix(1))
+        sample.words[0].text = "You,…\t★\u{200b}KNOW!"
+        let embedded = try #require(FillerTimingReview.detections(in: sample, words: words).first)
+        #expect(embedded.isValid && embedded.detectedText == sample.words[0].text)
+    }
+
     @Test func fillerPhrasesPreferLongestTimedMatchAndRefuseGaps() throws {
         func word(_ text: String, _ start: Int64) -> TranscriptWord {
             .init(text: text, sourceStartFrame: start, sourceEndFrame: start + 4_800,
@@ -36,7 +62,8 @@ struct EpisodeCleanupTests {
         #expect(!words.contains("likely") && !words.contains("um-hum"))
         let phrase = try FillerWords(text: " You   KNOW ")
         #expect(phrase.words == ["you know"])
-        for invalid in ["uh2", "um-hum", String(repeating: "a", count: 65)] {
+        #expect(try FillerWords(text: "you—know") == phrase)
+        for invalid in ["uh2", "---", String(repeating: "a", count: 65)] {
             #expect(throws: DomainError.invalidFillerWords) { try FillerWords(text: invalid) }
         }
         let speaker = Speaker(name: "Host")

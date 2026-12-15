@@ -175,7 +175,8 @@ public struct EpisodeCleanup: Sendable, Equatable, Codable {
             let cutMarkers = Set((manualCuts ?? []).compactMap(\.markerID))
             reviews.removeAll {
                 !$0.retainsUserJudgment && !cutMarkers.contains($0.id)
-                    && ($0.detectorWords ?? .defaults) != (words[$0.speaker] ?? .defaults)
+                    && (($0.detectorWords ?? .defaults) != (words[$0.speaker] ?? .defaults)
+                        || (words[$0.speaker] != nil && $0.detectorRecipe == FillerTimingReview.phraseDetectorVersion))
             }
         }
         let validatedEvents = ValidatedFillerEvents(reviews)

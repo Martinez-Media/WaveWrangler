@@ -97,8 +97,8 @@ retains existing cuts/range.
 Automatic filler suggestions never cut audio. Review/manual actions validate
 captured word/source/timing and use named canonical Undo operations.
 `FillerWords` is a canonical, bounded whole-word vocabulary: at most 128 unique
-words, each at most 64 UTF-8 bytes. Matching ignores case and surrounding
-punctuation; phrases are not supported. The default list is `er`, `erm`, `uh`,
+entries, each at most 64 UTF-8 bytes. Phrase matching folds case and treats
+punctuation, symbols and whitespace as separators. The default list is `er`, `erm`, `uh`,
 `um`. Effective rules resolve speaker override, show override, then device-local
 app defaults. Overrides replace inherited lists; an empty list disables
 automatic suggestions. Invalid stored defaults surface an error rather than
@@ -107,11 +107,13 @@ silently substituting another vocabulary.
 Word settings use named document Undo operations without opening audio,
 running inference, or altering transcripts/reviews/cuts. Explicit **Find Filler
 Candidates** refreshes only unjudged, non-cut-linked pending detections whose
-captured vocabulary differs, preserving manual, adjusted, reviewed, rejected
+captured vocabulary differs or whose phrase recipe is obsolete, preserving manual, adjusted, reviewed, rejected
 and cut-linked intervals. Identical rescans preserve review identities.
 `configured-whole-words/2` detections capture their exact vocabulary.
-`configured-filler-phrases/3` also captures adjacent timed transcript tokens
-for phrase matches. Scanning the assembled speaker transcript allows matches
+`configured-filler-phrases/4` retains the contiguous original tokens, including
+intervening punctuation, but derives timing and pause checks only from spoken
+words. Version 3 remains readable under its original rules.
+Scanning the assembled speaker transcript allows matches
 across inference chunks. Longest matches win, and gaps over 0.5 s refuse;
 legacy `exact-hesitations/1:um,uh,erm,er` provenance remains valid.
 Transcription captures effective words at job start and refuses publication

@@ -12,7 +12,8 @@ public enum SchemaVersion {
     /// schema bump (pinned by `AlignmentPersistenceTests.schemaVersionsArePinned`).
     /// Schema 16 adds portable mixer presets and defaults.
     /// Schema 17 adds phrase vocabularies and multi-word filler provenance.
-    public static let show = 17
+    /// Schema 18 preserves punctuation tokens in flexible phrase matches.
+    public static let show = 18
     /// Canonical library document payload (`LibraryModel`).
     /// 2: adds `libraryID`. Schema 1 libraries are upgraded with a derived, stable ID (see WWPersistence
     /// `LibraryCoder`); the original bytes are kept as a backup before the first schema 2 publication.

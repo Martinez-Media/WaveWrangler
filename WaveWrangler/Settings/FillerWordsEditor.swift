@@ -40,7 +40,7 @@ struct FillerWordsInput: View {
     @State private var error: String?
     @FocusState private var wordsFocused: Bool
 
-    private let guidance = "Separate words or phrases with commas or new lines, for example: um, you know. Matching ignores case and surrounding punctuation. An empty list turns off suggestions."
+    private let guidance = "Separate entries with commas or new lines, for example: um, you know. Phrase matching ignores case, punctuation and extra spacing. To update an existing transcript, run Find Filler Candidates."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

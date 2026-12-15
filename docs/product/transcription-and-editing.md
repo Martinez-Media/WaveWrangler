@@ -67,8 +67,9 @@ than adding to it. **Use Show Defaults** / **Use App Defaults** restores inherit
 Enter words or phrases, such as `you know`, separated by commas or new lines,
 then choose **Apply Words**. Phrases match adjacent timed words from the same
 speaker, even across transcription chunks, but not across a pause over half a second.
-Matching ignores case and surrounding punctuation. Phrases are not supported;
-an empty override turns off automatic suggestions at that scope.
+Phrase matching treats punctuation, symbols and extra spacing as word
+separators. `You know,` and `you—know` both match `you know`, but
+`you really know` does not. An empty override disables suggestions at that scope.
 Invalid Apply keeps the draft, returns focus to the words field, and exposes
 the correction guidance on that field. Editing clears the old validation error;
 words are not stored until a valid Apply.

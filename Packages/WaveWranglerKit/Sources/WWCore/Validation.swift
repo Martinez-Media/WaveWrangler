@@ -68,6 +68,11 @@ extension ShowDocumentModel {
 
         let speakerIDs = Set(speakers.map(\.id))
         for episode in episodes {
+            if expectedSchemaVersion < 18, episode.cleanup?.fillerReviews?.contains(where: {
+                $0.detectorRecipe == FillerTimingReview.flexiblePhraseDetectorVersion
+            }) == true {
+                issues.append(.init(.invalidCleanup, "Flexible phrase detections require schema 18"))
+            }
             if expectedSchemaVersion < 17, episode.cleanup?.fillerReviews?.contains(where: {
                 $0.phraseWords != nil || $0.detectorWords?.hasPhrases == true
             }) == true {

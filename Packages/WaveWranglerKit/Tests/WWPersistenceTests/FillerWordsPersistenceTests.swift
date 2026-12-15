@@ -14,9 +14,9 @@ struct FillerWordsPersistenceTests {
     private func previousPackage(storage: Int, schema: Int = 14, extraShowField: Bool = false) throws -> Data {
         var object = try #require(JSONSerialization.jsonObject(with: oldCatalog) as? [String: Any])
         object["schemaVersion"] = schema
-        if schema == 15 {
+        if schema == 15 || schema == 17 {
             var show = try #require(object["show"] as? [String: Any])
-            show["fillerWords"] = ["words": ["like"]]
+            show["fillerWords"] = ["words": [schema == 17 ? "you know" : "like"]]
             object["show"] = show
         }
         if storage == 1 { object["episodes"] = [] }
@@ -47,14 +47,14 @@ struct FillerWordsPersistenceTests {
             files: [digest: catalog]))
     }
 
-    @Test(arguments: [1, 2], [14, 15, 16])
+    @Test(arguments: [1, 2], [14, 15, 16, 17])
     func explicitUpgradePreservesOriginalBytesAndAllExistingFields(storage: Int, schema: Int) throws {
         let directory = TempDirectory()
         let url = directory.url.appending(path: "Previous.wwshow")
         let ops = LocalFileOperations()
         let original = try previousPackage(storage: storage, schema: schema)
         try ops.writeNew(original, to: url)
-        #expect(throws: PersistenceError.unsupportedOlderSchema(found: schema, minimum: 17)) {
+        #expect(throws: PersistenceError.unsupportedOlderSchema(found: schema, minimum: 18)) {
             try ShowPackageCoder().decode(original)
         }
         let recovery = RecoveryStore(root: directory.sub("recovery"))
@@ -70,7 +70,7 @@ struct FillerWordsPersistenceTests {
         #expect(try ops.read(url) == original)
         let receipt = try migration.migrate(url, key: .show(showID), expectedOriginal: original)
         #expect(try Data(contentsOf: receipt.backup) == original)
-        let words = schema == 15 ? try FillerWords(["like"]) : nil
+        let words = schema == 17 ? try FillerWords(["you know"]) : (schema == 15 ? try FillerWords(["like"]) : nil)
         let expected = ShowDocumentModel(show: Show(id: showID, title: "Previous show", notes: "Keep original notes", fillerWords: words),
             speakers: [Speaker(id: speakerID, name: "Host", notes: "Keep speaker notes")])
         let decoded = try ShowPackageCoder().decode(ops.read(url))

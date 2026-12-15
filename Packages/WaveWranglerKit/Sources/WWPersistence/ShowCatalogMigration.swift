@@ -31,7 +31,7 @@ extension DocumentMigrator where Coder == ShowCatalogCoder {
     /// Register future package/model upgrades here with independent expectations. The shared migrator
     /// owns consent-time base checks, nonoverwriting backups and verified publication.
     public static func show(publisher: DocumentPublisher<ShowCatalogCoder>) -> Self {
-        let upgrades = [14, 15, 16].map { schema in MigrationStep<ShowCatalog>(fromSchema: schema, migrate: { original in
+        let upgrades = [14, 15, 16, 17].map { schema in MigrationStep<ShowCatalog>(fromSchema: schema, migrate: { original in
             let decoded = try ShowCatalogMigration.preview(original)
             return (try ShowCatalog(decoded.payload), decoded.revision)
         }, expectations: { original, catalog in

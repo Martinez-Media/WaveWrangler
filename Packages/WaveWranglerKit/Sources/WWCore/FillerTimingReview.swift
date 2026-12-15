@@ -20,7 +20,7 @@ public struct FillerWords: Sendable, Equatable, Codable {
     }
 
     public init(_ words: [String]) throws(DomainError) {
-        let canonical = Array(Set(words.map(Self.normalized))).sorted()
+        let canonical = Array(Set(words.map(Self.matchingText))).sorted()
         self.init(canonicalWords: canonical)
         guard isValid else { throw .invalidFillerWords }
     }
@@ -39,8 +39,16 @@ public struct FillerWords: Sendable, Equatable, Codable {
             }
     }
 
-    public func contains(_ text: String) -> Bool { words.contains(Self.normalized(text)) }
+    public func contains(_ text: String) -> Bool { words.contains(Self.matchingText(text)) }
     public var hasPhrases: Bool { words.contains { $0.contains(" ") } }
+
+    private static let separators = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        .union(.symbols).union(.controlCharacters)
+
+    public static func matchingText(_ text: String) -> String {
+        text.unicodeScalars.split(whereSeparator: separators.contains).map(String.init).joined(separator: " ")
+            .lowercased(with: Locale(identifier: "en_US_POSIX")).precomposedStringWithCanonicalMapping
+    }
 
     fileprivate static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
@@ -181,12 +189,15 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
               word == nil || transcriptID != nil else { return false }
         switch origin {
         case .detected:
-            if detectorRecipe == Self.phraseDetectorVersion {
+            if detectorRecipe == Self.phraseDetectorVersion || detectorRecipe == Self.flexiblePhraseDetectorVersion {
                 guard let word, let detectorWords, detectorWords.hasPhrases else { return false }
                 let captured = phraseWords ?? [word]
-                let text = captured.map { FillerWords.normalized($0.text) }.joined(separator: " ")
+                let flexible = detectorRecipe == Self.flexiblePhraseDetectorVersion
+                guard let bounds = Self.phraseBounds(captured, flexible: flexible) else { return false }
+                let text = flexible ? FillerWords.matchingText(captured.map(\.text).joined(separator: " "))
+                    : captured.map { FillerWords.normalized($0.text) }.joined(separator: " ")
                 guard captured.first == word, text.contains(" ") == (phraseWords != nil),
-                      detectorWords.words.contains(text), let bounds = Self.phraseBounds(captured) else { return false }
+                      detectorWords.words.contains(text) else { return false }
                 return transcriptID != nil && bounds == initialBounds && detectedBounds == bounds
             }
             guard phraseWords == nil else { return false }
@@ -194,7 +205,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
             if detectorRecipe == Self.detectorVersion, detectorWords == nil {
                 recognized = Self.isHesitation(word?.text ?? "")
             } else if detectorRecipe == Self.configuredDetectorVersion, let detectorWords, detectorWords.isValid {
-                recognized = !detectorWords.hasPhrases && detectorWords.contains(word?.text ?? "")
+                recognized = !detectorWords.hasPhrases && detectorWords.words.contains(FillerWords.normalized(word?.text ?? ""))
             } else {
                 recognized = false
             }
@@ -216,11 +227,15 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
     public static let detectorVersion = "exact-hesitations/1:um,uh,erm,er"
     public static let configuredDetectorVersion = "configured-whole-words/2"
     public static let phraseDetectorVersion = "configured-filler-phrases/3"
+    public static let flexiblePhraseDetectorVersion = "configured-filler-phrases/4"
 
-    private static func phraseBounds(_ words: [TranscriptWord]) -> FillerTimingBounds? {
+    private static func phraseBounds(_ words: [TranscriptWord], flexible: Bool) -> FillerTimingBounds? {
         guard (1...32).contains(words.count), Set(words.map(\.id)).count == words.count else { return nil }
-        let bounds = words.compactMap(FillerTimingBounds.init(word:))
-        guard bounds.count == words.count, let first = bounds.first, let last = bounds.last,
+        // Keep punctuation tokens for transcript identity, but never use them to bridge a pause.
+        let spoken = flexible ? words.filter { !FillerWords.matchingText($0.text).isEmpty } : words
+        guard spoken.first == words.first, spoken.last == words.last, words.allSatisfy(\.isValid) else { return nil }
+        let bounds = spoken.compactMap(FillerTimingBounds.init(word:))
+        guard bounds.count == spoken.count, let first = bounds.first, let last = bounds.last,
               zip(bounds, bounds.dropFirst()).allSatisfy({ a, b in
                   b.sourceStartFrame >= a.sourceStartFrame && b.sourceEndFrame > a.sourceEndFrame
                       && b.alignedStart >= a.alignedStart && b.alignedEnd > a.alignedEnd
@@ -245,20 +260,25 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
         while index < transcript.words.count {
             let word = transcript.words[index]
             var best: (bounds: FillerTimingBounds, phrase: [TranscriptWord]?, count: Int)?
-            let token = word.text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
-            if !token.contains(where: \.isWhitespace), words.contains(token), let bounds = FillerTimingBounds(word: word) {
-                best = (bounds, nil, 1)
-            }
-            if !phrases.isEmpty {
+            if phrases.isEmpty {
+                if vocabulary.contains(FillerWords.normalized(word.text)), let bounds = FillerTimingBounds(word: word) {
+                    best = (bounds, nil, 1)
+                }
+            } else {
                 var text = ""
                 for end in index..<min(index + 32, transcript.words.count) {
-                    let part = FillerWords.normalized(transcript.words[end].text)
-                    guard !part.isEmpty else { break }
+                    let part = FillerWords.matchingText(transcript.words[end].text)
+                    if part.isEmpty {
+                        if end == index { break }
+                        continue
+                    }
                     text += (text.isEmpty ? "" : " ") + part
-                    guard text.utf8.count <= 64, vocabulary.contains(text) || prefixes.contains(text) else { break }
-                    let captured = Array(transcript.words[index...end])
-                    guard let bounds = phraseBounds(captured) else { break }
-                    if text.contains(" "), vocabulary.contains(text) { best = (bounds, captured, captured.count) }
+                    guard text.utf8.count <= 64 else { break }
+                    if vocabulary.contains(text) {
+                        let captured = Array(transcript.words[index...end])
+                        guard let bounds = phraseBounds(captured, flexible: true) else { break }
+                        best = (bounds, text.contains(" ") ? captured : nil, captured.count)
+                    }
                     if !prefixes.contains(text) { break }
                 }
             }
@@ -267,7 +287,7 @@ public struct FillerTimingReview: Sendable, Equatable, Codable, Identifiable {
                 sourceRate: transcript.sourceRate, sourceIdentity: transcript.sourceIdentity,
                 alignmentRevision: transcript.alignmentRevision, transcriptID: transcript.id, word: word, phraseWords: best.phrase,
                 modelRecipe: transcript.model, analyzedRange: transcript.workingRange,
-                detectorRecipe: words.hasPhrases ? phraseDetectorVersion : configuredDetectorVersion, detectorWords: words,
+                detectorRecipe: phrases.isEmpty ? configuredDetectorVersion : flexiblePhraseDetectorVersion, detectorWords: words,
                 initialBounds: best.bounds, detectedBounds: best.bounds))
             index += best.count
         }
