@@ -777,6 +777,34 @@ final class EpisodeCleanupModel {
         return max(0, Double(time.sampleTime) / time.sampleRate)
     }
 
+    func playSelectedRange(context: Double) {
+        if let cut = expandedManualCut {
+            auditionManualCut(cut.id, mode: context > 0 ? .original : .removed)
+        } else if let review = selectedFiller {
+            auditionFiller(review.id, context: context)
+        } else if let workspaceAlignment {
+            workspaceAlignment.playSelection(context: context)
+        } else if let range = listening.auditionRange(context: context, within: bounds) {
+            play(interval: range, loop: false)
+        } else {
+            error = "Select an interval that overlaps available media."
+        }
+    }
+
+    var hasActiveSelection: Bool {
+        listening.hasActiveSelection(start: windowStart, duration: visibleDuration)
+    }
+
+    func toggleTimelinePlayback(withContext: Bool = false) {
+        if (isPlaying || isPreparingPlayback) && !withContext {
+            stopPlayback()
+        } else if hasActiveSelection {
+            playSelectedRange(context: withContext ? 0.5 : 0)
+        } else if !withContext {
+            play()
+        }
+    }
+
     func play() {
         if let workspaceAlignment {
             workspaceAlignment.playTransport()
@@ -788,7 +816,7 @@ final class EpisodeCleanupModel {
     func play(interval: ClosedRange<Double>?, loop: Bool, applyingCuts: Bool = true) {
         if let workspaceAlignment {
             if applyingCuts, workspaceAlignment.listening.usesProductionMix {
-                workspaceAlignment.playProductionMix(interval: interval)
+                workspaceAlignment.playProductionMix(interval: interval, repeating: loop ? nil : false)
             } else {
                 workspaceAlignment.playEnabledTracks(interval: interval, repeatInterval: loop,
                     repeatWhile: { [weak self] in self?.loopsFillerAudition == true }, applyingCuts: applyingCuts)

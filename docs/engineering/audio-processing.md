@@ -187,6 +187,10 @@ position wraps. Live controls remain independent of PCM. Source validation
 continues on cache hits, and explicitly bounded auditions do not inherit a
 global cycle. Loop reuse is not proof of underrun-free behavior under load.
 
+Explicit Play and Space use the visible selection toolbar's bounded audition
+when a range is active. Shift-Space requests 0.5 seconds of context per side.
+Scrub resumes and post-cut autoplay use ordinary transport instead.
+
 ## Cache and waveform contracts
 
 Ordinary witnessed audition PCM is process-local, limited to 16 MiB/64 entries

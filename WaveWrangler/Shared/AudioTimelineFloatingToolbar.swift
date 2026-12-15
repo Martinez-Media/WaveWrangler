@@ -30,6 +30,7 @@ struct AudioTimelineFloatingToolbar: ViewModifier {
                         && cleanup?.selectedSpeakerMute == nil
                     ZStack(alignment: .topLeading) {
                         AudioTimelineToolbarClickAway(
+                            listening: listening,
                             protectedRects: protectedRects(track: track, height: height, temporary: temporary),
                             dismissOnEscape: temporary
                         ) {
@@ -69,6 +70,7 @@ struct AudioTimelineFloatingToolbar: ViewModifier {
 }
 
 struct AudioTimelineToolbarClickAway: NSViewRepresentable {
+    let listening: EpisodeListeningState
     var protectedRects: [CGRect] = []
     var dismissOnEscape = false
     let dismiss: () -> Void
@@ -80,12 +82,14 @@ struct AudioTimelineToolbarClickAway: NSViewRepresentable {
     }
     func updateNSView(_ view: MonitorView, context: Context) {
         view.dismiss = dismiss
+        view.listening = listening
         view.protectedRects = protectedRects
         view.dismissOnEscape = dismissOnEscape
     }
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 
     final class MonitorView: NSView {
+        weak var listening: EpisodeListeningState?
         var dismiss: () -> Void
         var protectedRects: [CGRect] = []
         var dismissOnEscape = false
@@ -118,6 +122,11 @@ struct AudioTimelineToolbarClickAway: NSViewRepresentable {
                 guard dismissOnEscape, event.keyCode == 53 else { return false }
                 dismiss()
                 return true
+            }
+            if event.type == .leftMouseDown, let button = listening?.transportPlayButton,
+               button.window === window, !button.isHiddenOrHasHiddenAncestor,
+               button.bounds.intersection(button.visibleRect).contains(button.convert(event.locationInWindow, from: nil)) {
+                return false
             }
             let point = convert(event.locationInWindow, from: nil)
             guard !protectedRects.contains(where: { $0.contains(point) }) else { return false }

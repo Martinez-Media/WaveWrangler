@@ -91,15 +91,12 @@ struct EpisodeCleanupContent: View {
         .accessibilityIdentifier("ww.cleanup.workspace")
         .modifier(AudioTimelineFloatingToolbar(listening: model.listening,
             start: model.windowStart, duration: model.visibleDuration,
-            play: { context in
-                if let review = model.selectedFiller {
-                    model.auditionFiller(review.id, context: context)
-                } else if let range = model.listening.auditionRange(context: context, within: model.bounds) {
-                    model.play(interval: range, loop: false)
-                }
-            }, cleanup: model))
+            play: { model.playSelectedRange(context: $0) }, cleanup: model))
         .wwFont(.body)
-        .onAppear { state.cleanupModel = model }
+        .onAppear {
+            AlignmentKeyHandler.install()
+            state.cleanupModel = model
+        }
         .task(id: model.episode.map { EpisodeMediaInputs($0, includingWorkingRange: true) }) {
             await model.refresh(skippingReviewOnlyChange: true)
         }
@@ -279,13 +276,11 @@ struct EpisodeCleanupContent: View {
             canPlay: model.canNavigate, canNavigate: model.canNavigate,
             playhead: model.playhead, status: model.transportMessage,
             back: { model.seek(to: max(model.bounds.lowerBound, model.playhead - AppSettings.shared.timelineJumpInterval.seconds)) },
-            playPause: {
-                model.isPlaying || model.isPreparingPlayback ? model.stopPlayback() : model.play()
-            },
+            playPause: { model.toggleTimelinePlayback() },
             stop: { model.stop() },
             forward: { model.seek(to: min(model.bounds.upperBound, model.playhead + AppSettings.shared.timelineJumpInterval.seconds)) },
             seek: { model.seek(to: $0) }, isEdited: !model.cutTimeline.removals.isEmpty,
-            jumpSeconds: AppSettings.shared.timelineJumpInterval.rawValue
+            jumpSeconds: AppSettings.shared.timelineJumpInterval.rawValue, listening: model.listening
         )
         .padding(8)
         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))

@@ -72,6 +72,12 @@ final class EpisodeListeningState {
         }
     }
     var selectionToolsPresented = true
+    @ObservationIgnored weak var transportPlayButton: NSView?
+
+    func hasActiveSelection(start: Double, duration: Double) -> Bool {
+        guard selectionToolsPresented, let selection, duration > 0 else { return false }
+        return max(start, selection.lowerBound) < min(start + duration, selection.upperBound)
+    }
     var selectedTranscriptText: String?
     var expandedManualCutID: UUID? {
         get { workspace.expandedManualCutID }
@@ -299,9 +305,9 @@ struct AudioTimelineSelectionToolbar: View {
     private func auditionButtons(_ range: ClosedRange<Double>) -> some View {
         HStack(spacing: 4) {
             Button("Play selection", systemImage: "play.fill") { play(0) }
-                .help("Play the selected interval using current Solo/Mute choices.")
+                .help("Play the selected interval using current Solo/Mute choices (Space).")
             Button("Play with context", systemImage: "play.rectangle") { play(0.5) }
-                .help("Play the selection with up to half a second before and after, using current Solo/Mute choices. Episode IN/OUT is unchanged.")
+                .help("Play the selection with up to half a second before and after (Shift-Space). Episode IN/OUT is unchanged.")
             if let cleanup, cleanup.selectedFiller != nil {
                 Button("Loop marker", systemImage: "repeat") {
                     cleanup.loopsFillerAudition.toggle()

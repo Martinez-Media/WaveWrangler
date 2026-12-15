@@ -45,9 +45,14 @@ handle, or other control owning the key:
 | Action | Shortcut |
 | --- | --- |
 | Play / Pause | Space |
+| Play selection with context | Shift-Space |
 | Jump backward / forward | Left / Right |
 | Audition Selection | Command-Return |
 | Stop Audition | Escape |
+
+With the selection toolbar open, **Play** and **Space** play from the start of
+the selected range to its end. **Shift-Space** adds up to half a second on
+each side. Dismiss the selection to play from the playhead again.
 
 Set the jump interval in **Settings > Editing & Playback > Timeline keyboard controls**:
 1, 2, 5, 10, 15, or 30 seconds; the default is 5. Held Space does not repeatedly

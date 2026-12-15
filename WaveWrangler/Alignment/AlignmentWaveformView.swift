@@ -1117,8 +1117,8 @@ struct AlignmentWaveformView: View {
         AudioTimelineFloatingToolbar(listening: model.listening,
             start: model.waveformStartSeconds, duration: model.waveformDurationSeconds,
             play: { context in
-                if let cleanup, let review = cleanup.selectedFiller {
-                    cleanup.auditionFiller(review.id, context: context)
+                if let cleanup, cleanup.listening === model.listening {
+                    cleanup.playSelectedRange(context: context)
                 } else {
                     model.playSelection(context: context)
                 }

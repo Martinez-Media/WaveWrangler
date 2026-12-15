@@ -232,6 +232,20 @@ final class UnifiedWorkspaceUITests: XCTestCase {
         start.click(forDuration: 0.1, thenDragTo: waveform.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
         let playSelection = app.buttons["Play selection"].firstMatch
         XCTAssertTrue(playSelection.waitForExistence(timeout: 5), app.debugDescription)
+        if !minimumSize {
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertTrue(wait { play.label == "Pause" }, app.debugDescription)
+            app.typeKey(.space, modifierFlags: [])
+            XCTAssertTrue(wait { play.label == "Play" })
+            app.typeKey(.space, modifierFlags: .shift)
+            XCTAssertTrue(wait { play.label == "Pause" }, app.debugDescription)
+            play.click()
+            XCTAssertTrue(wait { play.label == "Play" && playSelection.isHittable })
+            play.click()
+            XCTAssertTrue(wait { play.label == "Pause" && playSelection.isHittable })
+            play.click()
+            XCTAssertTrue(wait { play.label == "Play" })
+        }
         app.buttons["Cycle selection"].firstMatch.click()
         playSelection.click()
         XCTAssertTrue(wait {

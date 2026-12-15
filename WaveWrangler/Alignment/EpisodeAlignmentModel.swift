@@ -1870,6 +1870,25 @@ final class EpisodeAlignmentModel {
         else { playEnabledTracks(interval: interval, repeatInterval: false) }
     }
 
+    var hasActiveSelection: Bool {
+        listening.hasActiveSelection(start: waveformStartSeconds, duration: waveformDurationSeconds)
+    }
+
+    func toggleTimelinePlayback(cleanup: EpisodeCleanupModel?, withContext: Bool = false) {
+        if canStopAudition && !withContext {
+            pauseEnabledTracks()
+        } else if hasActiveSelection {
+            let context = withContext ? 0.5 : 0
+            if let cleanup, cleanup.listening === listening {
+                cleanup.playSelectedRange(context: context)
+            } else {
+                playSelection(context: context)
+            }
+        } else if !withContext {
+            playTransport()
+        }
+    }
+
     func playTransport() {
         if listening.usesProductionMix { playProductionMix() }
         else { playEnabledTracks() }

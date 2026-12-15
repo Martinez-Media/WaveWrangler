@@ -122,13 +122,19 @@ struct UnifiedWorkspaceHostedTests {
         f.model.listening.cycleRange = 2...2.3
         f.model.listening.cycleEnabled = true
         f.model.waveformPlayheadSeconds = 2
-        f.model.playSelection()
+        try #require(f.model.previewWaveformViewport(start: 0, duration: 3))
+        try #require(f.model.hasActiveSelection)
+        f.model.toggleTimelinePlayback(cleanup: cleanup)
         #expect(f.model.isPreparingAudition && f.model.canStopAudition,
                 "A requested audition is stoppable before its asynchronous task starts.")
         try await wait { f.model.canStopAudition || f.model.lastError != nil }
         try #require(f.model.lastError == nil, "\(f.model.lastError ?? "")")
         try await wait { !f.model.canStopAudition }
         #expect(abs(f.model.waveformPlayheadSeconds - 1.5) < 0.05)
+        f.model.toggleTimelinePlayback(cleanup: cleanup, withContext: true)
+        try await wait { !f.model.canStopAudition }
+        let contextEnd = f.model.waveformPlayheadSeconds
+        #expect(abs(contextEnd - 2) < 0.05)
         #expect(f.model.listening.cycleRange == 2...2.3 && f.model.listening.cycleEnabled)
         #expect(cleanup.listening === f.model.listening)
         cleanup.play()

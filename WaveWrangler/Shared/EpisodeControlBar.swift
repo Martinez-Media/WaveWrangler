@@ -131,7 +131,7 @@ struct EpisodeControlBar: View {
             isPreparing: model.isPreparingAudition, canPlay: !processing, canNavigate: !processing,
             playhead: model.waveformPlayheadSeconds, status: model.auditionLabel,
             back: { model.jumpEnabledTracks(by: -settings.timelineJumpInterval.seconds) },
-            playPause: { model.canStopAudition ? model.pauseEnabledTracks() : model.playTransport() },
+            playPause: { model.toggleTimelinePlayback(cleanup: cleanup) },
             stop: { model.stopEnabledTracks() },
             forward: { model.jumpEnabledTracks(by: settings.timelineJumpInterval.seconds) },
             seek: { model.seekEnabledTracks(to: $0) },
@@ -141,7 +141,8 @@ struct EpisodeControlBar: View {
             followPlayhead: width >= 900 ? model.listening.workspace.followPlayhead : nil,
             toggleFollowPlayhead: { model.setFollowPlayhead(!model.listening.workspace.followPlayhead) },
             jumpSeconds: settings.timelineJumpInterval.rawValue,
-            showsDisplay: false, showsStatus: false, compact: true, showsJumps: width >= 1200)
+            showsDisplay: false, showsStatus: false, compact: true, showsJumps: width >= 1200,
+            listening: model.listening)
         .padding(.vertical, 2)
     }
 

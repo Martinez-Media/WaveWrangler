@@ -1,6 +1,18 @@
 import SwiftUI
 import WWCore
 
+// The click-away monitor runs on mouse-down, before SwiftUI sends the Play action.
+private struct TransportPlayBounds: NSViewRepresentable {
+    let listening: EpisodeListeningState
+
+    final class BoundsView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> BoundsView { BoundsView() }
+    func updateNSView(_ view: BoundsView, context: Context) { listening.transportPlayButton = view }
+}
+
 struct AudioTimelineTransport: View {
     let prefix: String
     let isPlaying: Bool
@@ -25,6 +37,7 @@ struct AudioTimelineTransport: View {
     var showsStatus = true
     var compact = false
     var showsJumps = true
+    var listening: EpisodeListeningState?
 
     @State private var timeDraft = ""
     @State private var timeDraftChanged = false
@@ -48,6 +61,9 @@ struct AudioTimelineTransport: View {
                         systemImage: isPlaying || isPreparing ? "pause.fill" : "play.fill")
                 }
                 .disabled(!canPlay && !isPlaying && !isPreparing)
+                .background {
+                    if let listening { TransportPlayBounds(listening: listening) }
+                }
                 .accessibilityIdentifier("\(prefix).transport.play")
                 .accessibilityValue(status)
                 Button(action: stop) { Label("Stop", systemImage: "stop.fill") }

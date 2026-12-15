@@ -817,12 +817,24 @@ enum AlignmentKeyHandler {
     static func handle(_ event: NSEvent) -> Bool {
         guard let window = event.window ?? NSApp.keyWindow,
               window.attachedSheet == nil,
-              let state = ShowWindowRegistry.state(for: window),
-              state.destination == .alignment,
-              let model = state.alignmentModel
+              let state = ShowWindowRegistry.state(for: window)
         else { return false }
 
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let space = event.keyCode == 49 || event.charactersIgnoringModifiers == " "
+        if state.destination == .review, space, modifiers.isEmpty || modifiers == .shift,
+           let cleanup = state.cleanupModel, cleanup.hasActiveSelection, !hasInteractiveFocus(in: window),
+           cleanup.canNavigate, !cleanup.isBusy, !cleanup.isRefreshing {
+            if !event.isARepeat { cleanup.toggleTimelinePlayback(withContext: modifiers == .shift) }
+            return true
+        }
+        guard state.destination == .alignment, let model = state.alignmentModel else { return false }
+        if space, modifiers == .shift, model.hasActiveSelection, !hasInteractiveFocus(in: window) {
+            if !event.isARepeat, TrackProcessingOperation.current(alignment: model, cleanup: state.cleanupModel) == nil {
+                model.toggleTimelinePlayback(cleanup: state.cleanupModel, withContext: true)
+            }
+            return true
+        }
         if event.keyCode == 53, modifiers.isEmpty, model.canStopAudition {
             model.stopAudition()
             return true
@@ -834,8 +846,7 @@ enum AlignmentKeyHandler {
             return true
         }
         guard modifiers.isEmpty else { return false }
-        if event.keyCode == 49 || event.charactersIgnoringModifiers == " ",
-           handleTimelineKey(.space, repeating: event.isARepeat, in: window) { return true }
+        if space, handleTimelineKey(.space, repeating: event.isARepeat, in: window) { return true }
         let left = event.keyCode == 123 || event.charactersIgnoringModifiers == "\u{f702}"
         let right = event.keyCode == 124 || event.charactersIgnoringModifiers == "\u{f703}"
         if (left || right),
@@ -871,7 +882,7 @@ enum AlignmentKeyHandler {
             return key == .space || key == .leftArrow || key == .rightArrow
         }
         if key == .space {
-            if !repeating { model.canStopAudition ? model.pauseEnabledTracks() : model.playTransport() }
+            if !repeating { model.toggleTimelinePlayback(cleanup: state.cleanupModel) }
             return true
         }
         guard key == .leftArrow || key == .rightArrow,
