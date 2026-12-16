@@ -123,7 +123,7 @@ struct AudioTimelineProjection: Sendable, Equatable {
     }
 
     private func forward(_ time: Double, followingInsertions: Bool) -> Double {
-        guard usesProgram else { return cutGeometry.editedTime(time) }
+        guard !insertions.isEmpty else { return cutGeometry.editedTime(time) }
         let base = canonicalCutGeometry.editedTime(time)
         let restoredEndpoint = openings.contains {
             time > Double($0.original.lowerBound) / 48_000 && time <= Double($0.original.upperBound) / 48_000
@@ -291,6 +291,31 @@ struct AudioTimelineProjection: Sendable, Equatable {
         let lo = forward(range.lowerBound, followingInsertions: true)
         let hi = max(lo, forward(range.upperBound, followingInsertions: false))
         return lo...hi
+    }
+
+    /// Bins entirely between seams translate by one constant; split only bins touching a seam.
+    func forEachCutDisplayRange(in strokes: [AlignmentWaveformStroke],
+                                _ draw: (AlignmentWaveformStroke, Double, Double) -> Void) {
+        var cut = 0
+        for stroke in strokes {
+            let range = stroke.displayRange
+            guard stroke.mapped else {
+                draw(stroke, range.lowerBound, range.upperBound)
+                continue
+            }
+            if cut > 0 && range.lowerBound < cutGeometry.ends[cut - 1] {
+                cut = Self.firstIndex(in: cutGeometry.ends) { $0 > range.lowerBound }
+            }
+            while cut < cutGeometry.ends.count && cutGeometry.ends[cut] <= range.lowerBound { cut += 1 }
+            if cut == cutGeometry.ranges.count || range.upperBound < cutGeometry.ranges[cut].lowerBound {
+                let shift = cutGeometry.removedBefore[cut]
+                draw(stroke, range.lowerBound - shift, range.upperBound - shift)
+            } else {
+                for span in cutGeometry.keptRanges(in: range) {
+                    draw(stroke, cutGeometry.editedTime(span.lowerBound), cutGeometry.editedTime(span.upperBound))
+                }
+            }
+        }
     }
 
     func project(_ strokes: [AlignmentWaveformStroke]) -> [AlignmentWaveformStroke] {

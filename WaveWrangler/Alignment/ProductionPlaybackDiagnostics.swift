@@ -5,6 +5,7 @@ import WWMix
 
 /// One startup, with numeric timings only. Cached PCM is evidence, never source authorization.
 final class ProductionPlaybackStartup: Sendable {
+    enum Mode: String, Sendable { case source, mix }
     enum Stage: String, CaseIterable, Sendable {
         case composition, retirement, stateCapture, recipe, processor, consumer, rawReserve, validation, output
     }
@@ -12,6 +13,7 @@ final class ProductionPlaybackStartup: Sendable {
     struct Snapshot: Sendable {
         var stages: [Stage: Duration] = [:]
         var elapsed: Duration?
+        var lead: Duration?
         var reusedProcessor = false
         var cachedWindows = 0
         fileprivate var outputStarted: ContinuousClock.Instant?
@@ -31,18 +33,29 @@ final class ProductionPlaybackStartup: Sendable {
     func reusedWindow() { state.withLock { $0.cachedWindows += 1 } }
     func beginOutput() { state.withLock { $0.outputStarted = .now } }
 
-    func reportStarted() {
+    func reportStarted(mode: Mode, lead: Double) {
         let report: Snapshot? = state.withLock {
             guard $0.elapsed == nil else { return nil }
             if let start = $0.outputStarted { $0.stages[.output] = start.duration(to: .now) }
             $0.elapsed = started.duration(to: .now)
+            $0.lead = .seconds(lead)
             return $0
         }
         guard let report else { return }
         let stages = Stage.allCases.map {
             "\($0.rawValue)Ms=\(ProductionPlaybackDiagnostics.milliseconds(report.stages[$0] ?? .zero))"
         }.joined(separator: " ")
-        Self.logger.info("WWAUDIO_STARTUP elapsedMs=\(ProductionPlaybackDiagnostics.milliseconds(report.elapsed ?? .zero), privacy: .public) warmProcessor=\(report.reusedProcessor) cachedWindows=\(report.cachedWindows) \(stages, privacy: .public)")
+        Self.logger.info("WWAUDIO_STARTUP mode=\(mode.rawValue, privacy: .public) elapsedMs=\(ProductionPlaybackDiagnostics.milliseconds(report.elapsed ?? .zero), privacy: .public) leadMs=\(lead * 1000) warmProcessor=\(report.reusedProcessor) cachedWindows=\(report.cachedWindows) \(stages, privacy: .public)")
+    }
+
+    static func reportCut(started: ContinuousClock.Instant, detail: Bool, tracks: Int, covered: Int) {
+        let elapsed = ProductionPlaybackDiagnostics.milliseconds(started.duration(to: .now))
+        logger.info("WWWAVEFORM_CUT detail=\(detail) elapsedMs=\(elapsed, privacy: .public) tracks=\(tracks) indexed=\(covered)")
+    }
+
+    static func reportPreviewDraw(started: ContinuousClock.Instant, pixels: Int, columns: Int) {
+        let elapsed = ProductionPlaybackDiagnostics.milliseconds(started.duration(to: .now))
+        logger.info("WWWAVEFORM_DRAW elapsedMs=\(elapsed, privacy: .public) pixels=\(pixels) columns=\(columns)")
     }
 }
 

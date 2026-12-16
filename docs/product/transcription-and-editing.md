@@ -110,6 +110,11 @@ A synchronized cut removes the shared interval across aligned spoken tracks,
 keeping their conversation synchronized. Unpinned supplemental clips follow
 their timeline anchors; pinned clips retain their program positions.
 
+When a waveform overview is available, you can pan and zoom through the
+edited timeline while finer detail refreshes. The preview follows the new
+cut positions. Playback still shows **Preparing playback** if it needs time
+to verify or prepare audio.
+
 The **Global cuts** rail shows one cut badge per saved cut. Guides span the
 spoken tracks and their gaps; supplemental clip media is not trimmed by these
 guides. Speaker mute regions remain local to their speaker's lane.

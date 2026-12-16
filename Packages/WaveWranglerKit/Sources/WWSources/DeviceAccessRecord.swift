@@ -316,6 +316,10 @@ public actor FileDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisio
 
     public let fileURL: URL
     private var hasObservedFile = false
+    private var decoded: (bytes: Data, records: [DeviceAccessKey: DeviceAccessSnapshot])?
+    #if DEBUG
+    private(set) var decodeCount = 0
+    #endif
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
@@ -435,6 +439,12 @@ public actor FileDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisio
         } catch {
             throw DeviceAccessStoreError.unreadable(SourceErrorDescriptor(error))
         }
+        // Re-read the ledger even on hits: metadata alone cannot establish current access.
+        if let decoded, decoded.bytes == data { return decoded.records }
+        decoded = nil
+        #if DEBUG
+        decodeCount += 1
+        #endif
         let decoder = JSONDecoder()
         let header: Header
         do {
@@ -473,6 +483,7 @@ public actor FileDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisio
                 }
             }
             hasObservedFile = true
+            if data.count <= 16 << 20 { decoded = (data, records) }
             return records
         } catch {
             throw DeviceAccessStoreError.unreadable(SourceErrorDescriptor(error))
@@ -493,6 +504,7 @@ public actor FileDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisio
         let data = try encoder.encode(envelope)
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: [.atomic])
+        decoded = nil
         hasObservedFile = true
     }
 }

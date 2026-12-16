@@ -34,13 +34,16 @@ struct AlignmentWaveformCacheTests {
             #expect(rebuilt.strokes[source] == full.strokes)
             #expect(rebuilt.gains[source] == full.normalizedGain)
             for start in [0.0, 0.75, 1, 2.75, 3, 10] {
-                for duration in [0.5, 6, 20] {
+                for duration in [0.5, 6, 20, 30, 31, 86_400] {
                     let expected = full.visible(start: start, duration: duration)
-                    #expect(aligned.projectedVisible(projection, start: start, duration: duration) == expected)
-                    let preview = try await AlignmentWaveformProjection.reproject(alignedIndices: [source: aligned],
-                        projection: projection, window: start...(start + duration))
-                    #expect(preview.strokes[source] == expected,
+                    let preview = aligned.visible(start: start, duration: duration, projection: projection)
+                    #expect(preview == expected,
                         "A bin spanning multiple kept segments must be projected once; unmapped audio stays visible.")
+                    let drawn = aligned.displayColumns(start: start, duration: duration, width: 360,
+                        pixelsPerPoint: 2, projection: projection)
+                    let reference = AlignmentWaveformProjection.displayColumns(strokes: expected,
+                        start: start, duration: duration, width: 360, pixelsPerPoint: 2)
+                    #expect(drawn == reference)
                 }
             }
         }

@@ -325,6 +325,11 @@ when the shared revision changes, preserving unrelated-show edits while refusing
 revoke/restore ABA. Actual source reads and export publication still require
 full current admission checks; see [export](export-codecs.md#frozen-production-jobs).
 
+The file store rereads the local ledger for every lookup. It retains at most
+one decoded snapshot for a ledger of up to 16 MiB and reuses it only for
+byte-identical reads, not timestamps or a timeout. A write invalidates the
+snapshot; missing, unreadable, corrupt and newer ledgers still refuse as before.
+
 Bookmark refresh and relink inverse use `DeviceAccessConditionalStore` snapshots.
 Both built-in stores compare exact record/generation and store identity atomically
 within their actor; this is not cross-process compare-and-swap. Legacy nil

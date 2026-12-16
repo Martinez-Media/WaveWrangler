@@ -770,6 +770,7 @@ struct AudioTimelineWaveformDrawing: View, Equatable {
     var draftOffsetMilliseconds = 0.0
     let displayScale: Double
     var ghost = false
+    var projection: AudioTimelineProjection? = nil
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.snapshot == rhs.snapshot && lhs.size == rhs.size && lhs.displayScale == rhs.displayScale
@@ -778,6 +779,7 @@ struct AudioTimelineWaveformDrawing: View, Equatable {
             && lhs.gain == rhs.gain && lhs.draftEpoch == rhs.draftEpoch
             && lhs.ghost == rhs.ghost
             && lhs.index.id == rhs.index.id
+            && lhs.projection == rhs.projection
             && (lhs.draftEpoch == nil
                 || (lhs.draftRatePPM == rhs.draftRatePPM
                     && lhs.draftOffsetMilliseconds == rhs.draftOffsetMilliseconds))
@@ -785,13 +787,11 @@ struct AudioTimelineWaveformDrawing: View, Equatable {
 
     var body: some View {
         Canvas(rendersAsynchronously: true) { context, _ in
-            let strokes = index.visible(start: start, duration: duration,
-                draftEpoch: draftEpoch, ratePPM: draftRatePPM, offsetMilliseconds: draftOffsetMilliseconds)
-            let columns = AlignmentWaveformProjection.displayColumns(
-                strokes: strokes, start: start, duration: duration,
+            let started = projection == nil ? nil : ContinuousClock.now
+            let columns = index.displayColumns(start: start, duration: duration,
                 width: size.width, pixelsPerPoint: displayScale,
                 draftEpoch: draftEpoch, ratePPM: draftRatePPM,
-                offsetMilliseconds: draftOffsetMilliseconds)
+                offsetMilliseconds: draftOffsetMilliseconds, projection: projection)
             let gradient = GraphicsContext.Shading.linearGradient(
                 Gradient(colors: [color.mix(with: .white, by: 0.16), color, color.mix(with: .black, by: 0.16)]),
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height))
@@ -803,6 +803,10 @@ struct AudioTimelineWaveformDrawing: View, Equatable {
             }
             context.stroke(path(columns: columns, mapped: false), with: .color(.orange),
                 style: StrokeStyle(lineWidth: lineWidth, dash: [3, 2]))
+            if let started, let pixels = Int(exactly: (size.width * displayScale).rounded(.up)) {
+                ProductionPlaybackStartup.reportPreviewDraw(started: started,
+                    pixels: pixels, columns: columns.count)
+            }
         }
         .frame(width: size.width, height: size.height)
     }

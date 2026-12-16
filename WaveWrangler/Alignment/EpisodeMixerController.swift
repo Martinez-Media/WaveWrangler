@@ -61,19 +61,19 @@ final class EpisodeMixerController {
     }
 
     func prepareForEditing() async throws {
-        guard let model = document?.store.residentModel, let episode = model.episode(episodeID) else {
+        guard let model = document?.store.residentModel else {
             throw MixerFailure.staleDependencies
         }
-        let composition = try await runtime.programComposition(model: model, episode: episodeID)
-        let production = try EpisodeProductionProjection(episode: episode, composition: composition)
-        guard let frames = production.episodeFrames, !frames.isEmpty else {
+        let program = try await runtime.playbackProgram(model: model, episode: episodeID)
+        guard let frames = program.production.episodeFrames, !frames.isEmpty else {
             throw MixerFailure.invalidRecipe("the episode is empty")
         }
-        _ = try await prepare(programFrames: frames.lowerBound..<(frames.lowerBound + 1))
+        _ = try await prepare(programFrames: frames.lowerBound..<(frames.lowerBound + 1), program: program)
     }
 
     func prepare(programFrames: Range<Int64>, policy: MixerRenderPolicy = .init(),
-                 startup: ProductionPlaybackStartup? = nil) async throws -> MixerRecipe {
+                 startup: ProductionPlaybackStartup? = nil,
+                 program: AlignmentRuntime.PlaybackProgram? = nil) async throws -> MixerRecipe {
         let presentations = document.map {
             ShowWindowRegistry.states(for: $0.store).filter { $0.alignmentModel?.mixer === self }.map(\.mixerPresentation)
         } ?? []
@@ -95,7 +95,8 @@ final class EpisodeMixerController {
                     startup?.record(.stateCapture, since: captureStarted)
                     document?.store.endCoalescing()
                     presentations.forEach { $0.dismissEditorsAfterCapture() }
-                    let recipe = try await load(programFrames: programFrames, policy: policy, startup: startup)
+                    let recipe = try await load(programFrames: programFrames, policy: policy, startup: startup,
+                                                program: program)
                     if canceled.withLock({ $0 }) { throw CancellationError() }
                     return recipe
                 }
@@ -109,11 +110,17 @@ final class EpisodeMixerController {
     }
 
     private func load(programFrames: Range<Int64>, policy: MixerRenderPolicy,
-                      startup: ProductionPlaybackStartup?) async throws -> MixerRecipe {
+                      startup: ProductionPlaybackStartup?, program: AlignmentRuntime.PlaybackProgram?) async throws -> MixerRecipe {
         playback?.cancel()
         playback = nil
         if canRestartProcessor, let processor, processor.recipe.programFrames == programFrames,
            processor.recipe.policy == policy, case .ready = state, currentDependencyFailure() == nil {
+            if let program {
+                guard let episode = document?.store.residentModel.episode(episodeID) else {
+                    throw MixerFailure.staleDependencies
+                }
+                try program.validate(episode)
+            }
             let revision = generation
             let processorStarted = ContinuousClock.now
             state = .loading
@@ -149,7 +156,7 @@ final class EpisodeMixerController {
             }
             let recipeStarted = ContinuousClock.now
             let recipe = try await runtime.mixerRecipe(model: model, episode: episodeID,
-                programFrames: programFrames, policy: policy)
+                programFrames: programFrames, policy: policy, program: program)
             startup?.record(.recipe, since: recipeStarted)
             let processorStarted = ContinuousClock.now
             let loaded = try await MixerProcessor.load(recipe: recipe, livePlayback: true)

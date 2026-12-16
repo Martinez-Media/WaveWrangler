@@ -207,8 +207,15 @@ struct AlignmentWaveformStrokeIndex: Sendable {
     }
 
     func visible(start: Double, duration: Double, draftEpoch: RecordingEpochID? = nil,
-                 ratePPM: Double = 0, offsetMilliseconds: Double = 0) -> [AlignmentWaveformStroke] {
+                 ratePPM: Double = 0, offsetMilliseconds: Double = 0,
+                 projection: AudioTimelineProjection? = nil) -> [AlignmentWaveformStroke] {
         guard start.isFinite, duration.isFinite, duration > 0, (start + duration).isFinite else { return [] }
+        if let projection {
+            return projectedVisible(projection, start: start, duration: duration, draftEpoch: draftEpoch,
+                                    ratePPM: ratePPM, offsetMilliseconds: offsetMilliseconds)
+        }
+        if draftEpoch == nil, let displayExtent,
+           start <= displayExtent.lowerBound, start + duration > displayExtent.upperBound { return strokes }
         var matches = display.overlapping(start: start, end: start + duration)
         if let draftEpoch {
             matches.removeAll { strokes[$0].epoch == draftEpoch }
@@ -222,17 +229,45 @@ struct AlignmentWaveformStrokeIndex: Sendable {
         return matches.sorted().map { strokes[$0] }
     }
 
-    func projectedVisible(_ projection: AudioTimelineProjection, start: Double,
-                          duration: Double) -> [AlignmentWaveformStroke] {
-        guard start.isFinite, duration.isFinite, duration > 0,
-              start >= -86_400, start + duration <= 86_400 else { return [] }
-        let frames = Int64(floor(start * 48_000))..<Int64(ceil((start + duration) * 48_000))
+    func displayColumns(start: Double, duration: Double, width: Double, pixelsPerPoint: Double,
+                        draftEpoch: RecordingEpochID? = nil, ratePPM: Double = 0,
+                        offsetMilliseconds: Double = 0, projection: AudioTimelineProjection? = nil)
+        -> [AlignmentWaveformProjection.DisplayColumn] {
+        if let projection, !projection.hasInsertions, draftEpoch == nil, let displayExtent,
+           start <= displayExtent.lowerBound && start + duration >= projection.editedTime(forAlignedTime: displayExtent.upperBound) {
+            return AlignmentWaveformProjection.displayColumns(strokes: strokes, start: start, duration: duration,
+                width: width, pixelsPerPoint: pixelsPerPoint, cutProjection: projection)
+        }
+        let selected = visible(start: start, duration: duration, draftEpoch: draftEpoch,
+            ratePPM: ratePPM, offsetMilliseconds: offsetMilliseconds, projection: projection)
+        return AlignmentWaveformProjection.displayColumns(strokes: selected, start: start, duration: duration,
+            width: width, pixelsPerPoint: pixelsPerPoint, draftEpoch: draftEpoch,
+            ratePPM: ratePPM, offsetMilliseconds: offsetMilliseconds)
+    }
+
+    func projectedVisible(_ projection: AudioTimelineProjection, start: Double, duration: Double,
+                          draftEpoch: RecordingEpochID? = nil, ratePPM: Double = 0,
+                          offsetMilliseconds: Double = 0) -> [AlignmentWaveformStroke] {
+        guard start.isFinite, duration.isFinite, duration > 0, (start + duration).isFinite else { return [] }
+        let lower = max(-86_400, start), upper = min(86_400, start + duration)
+        guard lower < upper else { return [] }
+        let frames = Int64(floor(lower * 48_000))..<Int64(ceil(upper * 48_000))
         var matches: [Int] = []
-        for segment in projection.alignedSegments(forDisplayFrames: frames) {
-            matches.append(contentsOf: display.overlapping(start: Double(segment.aligned.lowerBound) / 48_000,
-                end: Double(segment.aligned.upperBound) / 48_000))
+        // The visible cut list can change before the editor publishes new program spans.
+        let ranges = projection.hasInsertions
+            ? projection.alignedSegments(forDisplayFrames: frames).map(\.aligned)
+            : projection.cuts.alignedRanges(forEditedFrames: frames)
+        for range in ranges {
+            matches.append(contentsOf: display.overlapping(start: Double(range.lowerBound) / 48_000,
+                end: Double(range.upperBound) / 48_000))
         }
         matches.append(contentsOf: display.overlapping(start: start, end: start + duration).filter { !strokes[$0].mapped })
+        let rate = 1 + ratePPM / 1_000_000
+        let offset = offsetMilliseconds / 1_000
+        if let draftEpoch, rate.isFinite, rate > 0, offset.isFinite {
+            matches += groups[draftEpoch]?.overlapping(
+                start: (start - offset) / rate, end: (start + duration - offset) / rate) ?? []
+        }
         matches.sort()
         var selected: [AlignmentWaveformStroke] = []
         selected.reserveCapacity(min(matches.count, strokes.count))
@@ -242,7 +277,12 @@ struct AlignmentWaveformStrokeIndex: Sendable {
             previous = index
         }
         return projection.project(selected).filter {
-            $0.displayRange.upperBound >= start && $0.displayRange.lowerBound < start + duration
+            if $0.epoch == draftEpoch {
+                return rate.isFinite && rate > 0 && offset.isFinite
+                    && $0.groupRange.upperBound >= (start - offset) / rate
+                    && $0.groupRange.lowerBound < (start + duration - offset) / rate
+            }
+            return $0.displayRange.upperBound >= start && $0.displayRange.lowerBound < start + duration
         }
     }
 

@@ -105,8 +105,8 @@ final class EpisodeAlignmentModel {
               !waveformTracks.isEmpty, !waveformNeedsRefreshAfterSave else { return false }
         let currentOverview = loadedOverviewEpisode.map { EpisodeMediaInputs($0) == EpisodeMediaInputs(episode) } == true
             && waveformOverviewMap == loadedWaveformMap
-        if hasCutWaveformPreview && currentOverview {
-            return waveformTracks.allSatisfy { waveformOverviewIndices[$0.id] != nil }
+        if hasCutWaveformPreview {
+            return currentOverview && waveformTracks.allSatisfy { waveformOverviewAlignedIndices[$0.id] != nil }
         }
         return waveformTracks.allSatisfy { track in
             hasVisibleWaveformStrokes(for: track)
@@ -217,8 +217,8 @@ final class EpisodeAlignmentModel {
     private(set) var waveformOverviewStrokes: [SourceID: [AlignmentWaveformStroke]] = [:]
     private(set) var waveformOverviewIndices: [SourceID: AlignmentWaveformStrokeIndex] = [:]
     @ObservationIgnored private var waveformOverviewAlignedIndices: [SourceID: AlignmentWaveformStrokeIndex] = [:]
-    private var hasCutWaveformPreview = false
-    private(set) var waveformOverviewDisplayGains: [SourceID: Double] = [:]
+    private(set) var cutPreviewProjection: AudioTimelineProjection?
+    private var hasCutWaveformPreview: Bool { cutPreviewProjection != nil }
     private(set) var waveformOverviewProjectionErrors: [SourceID: String] = [:]
     private(set) var waveformOverviewSnapshotID = UUID()
     private(set) var waveformOverviewRefusals: [AlignmentWaveformRefusal] = []
@@ -229,17 +229,11 @@ final class EpisodeAlignmentModel {
     private(set) var waveformMessage = "Load a bounded audio window to see the recordings. Original files are never changed."
     var waveformStartSeconds: Double {
         get { listening.workspace.startSeconds }
-        set {
-            listening.workspace.startSeconds = newValue
-            refreshCutWaveformPreview()
-        }
+        set { listening.workspace.startSeconds = newValue }
     }
     var waveformDurationSeconds: Double {
         get { listening.workspace.durationSeconds }
-        set {
-            listening.workspace.durationSeconds = newValue
-            refreshCutWaveformPreview()
-        }
+        set { listening.workspace.durationSeconds = newValue }
     }
     var waveformPlayheadSeconds: Double {
         get { listening.workspace.playheadSeconds }
@@ -327,7 +321,6 @@ final class EpisodeAlignmentModel {
     @ObservationIgnored private var waveformCache = AlignmentWaveformCache()
     @ObservationIgnored private var loadedWaveformGeneration: UInt64?
     @ObservationIgnored private var reprojectingWaveformGeneration: UInt64?
-    @ObservationIgnored private var cutPreviewTask: Task<Void, Never>?
     #if DEBUG
     @ObservationIgnored var waveformPublicationDelayForTesting: Duration?
     @ObservationIgnored var cutWaveformDetailDelayForTesting: Duration?
@@ -383,16 +376,21 @@ final class EpisodeAlignmentModel {
     func hasVisibleWaveformStrokes(for track: AlignmentWaveformTrack) -> Bool {
         let shift = ((selectedRow?.groupID == track.group ? groupDraftMilliseconds : 0)
             + (pendingWaveformMove?.displayShift(for: track.group) ?? 0)) / 1_000
-        if hasCutWaveformPreview {
-            return waveformOverviewIndices[track.id]?.hasVisible(
-                start: waveformStartSeconds - shift, duration: waveformDurationSeconds) == true
-        }
+        guard !hasCutWaveformPreview else { return false }
         if retainedWaveformIndex(for: track.id).hasVisible(
             start: waveformStartSeconds - shift, duration: waveformDurationSeconds) { return true }
         return waveformTileSlices(for: track.group).contains {
             $0.indices[track.id]?.hasVisible(start: $0.range.lowerBound,
                 duration: $0.range.upperBound - $0.range.lowerBound) == true
         }
+    }
+
+    func shouldDrawWaveformOverview(for track: AlignmentWaveformTrack) -> Bool {
+        hasCutWaveformPreview || waveformDurationSeconds > 30 || !hasVisibleWaveformStrokes(for: track)
+    }
+
+    func overviewDrawingIndex(for source: SourceID) -> AlignmentWaveformStrokeIndex? {
+        hasCutWaveformPreview ? waveformOverviewAlignedIndices[source] : waveformOverviewIndices[source]
     }
 
     func waveformVisibleStrokes(for source: SourceID) -> [AlignmentWaveformStroke] {
@@ -450,9 +448,9 @@ final class EpisodeAlignmentModel {
     func waveformInteractionStrokes(for source: SourceID) -> [AlignmentWaveformStroke] {
         let exact = waveformVisibleStrokes(for: source)
         return exact.isEmpty
-            ? waveformOverviewIndices[source]?.visible(start: waveformStartSeconds, duration: waveformDurationSeconds,
+            ? overviewDrawingIndex(for: source)?.visible(start: waveformStartSeconds, duration: waveformDurationSeconds,
                 draftEpoch: waveformTimingIsDraft ? selection : nil, ratePPM: waveformRatePPM,
-                offsetMilliseconds: waveformOffsetMilliseconds) ?? []
+                offsetMilliseconds: waveformOffsetMilliseconds, projection: cutPreviewProjection) ?? []
             : exact
     }
 
@@ -493,6 +491,7 @@ final class EpisodeAlignmentModel {
     @ObservationIgnored private let audioPlayback = AlignmentAudioPlayback()
     #if DEBUG
     var playbackClockForTesting: AlignmentPlaybackClock? { audioPlayback.clock }
+    var sourceStartupForTesting: ProductionPlaybackStartup.Snapshot? { sourcePlayback?.startup.snapshot }
     #endif
     @ObservationIgnored private var transportUnavailable: [SourceID: String] = [:]
     @ObservationIgnored private var auditionTask: Task<Void, Never>?
@@ -794,7 +793,7 @@ final class EpisodeAlignmentModel {
         return waveformTracks.map(\.id).filter { listening.playback.isAudible($0, in: episode) }
     }
     var waveformFitRange: ClosedRange<Double>? {
-        let recording = AlignmentWaveformProjection.overviewExtent(indices: waveformOverviewIndices.values)
+        let recording = waveformOverviewExtent(mappedOnly: false)
         let productionStart = audioEditor.production?.episodeFrames.map {
             presentationTimeline.displayTime(forProgramTime: Double($0.lowerBound) / 48_000)
         }
@@ -1508,7 +1507,7 @@ final class EpisodeAlignmentModel {
                 waveformOverviewStrokes = overview.strokes
                 waveformOverviewIndices = overview.indices
                 waveformOverviewAlignedIndices = overview.alignedIndices
-                waveformOverviewDisplayGains = overview.gains
+                cutPreviewProjection = nil
                 waveformOverviewMap = map
                 loadedOverviewEpisode = model.episode(episodeID)
                 waveformOverviewSnapshotID = UUID()
@@ -1592,15 +1591,13 @@ final class EpisodeAlignmentModel {
     }
 
     func cancelWaveforms(keepingSnapshot: Bool = false) {
-        cutPreviewTask?.cancel()
-        cutPreviewTask = nil
         if hasCutWaveformPreview {
             waveformCache.removeAll()
             waveformTilesVersion = UUID()
             loadedWaveformGeneration = nil
         }
         projectingCutView = false
-        hasCutWaveformPreview = false
+        if !keepingSnapshot { cutPreviewProjection = nil }
         waveformGeneration += 1
         scrubLoadTask?.cancel()
         scrubLoadTask = nil
@@ -1689,7 +1686,7 @@ final class EpisodeAlignmentModel {
                 waveformOverviewStrokes = prepared.strokes
                 waveformOverviewIndices = prepared.indices
                 waveformOverviewAlignedIndices = prepared.alignedIndices
-                waveformOverviewDisplayGains = prepared.gains
+                cutPreviewProjection = nil
                 waveformOverviewProjectionErrors = prepared.errors
                 waveformOverviewSnapshotID = UUID()
                 waveformOverviewRefusals = loaded.refusals + loaded.tracks.compactMap { track in
@@ -1753,10 +1750,10 @@ final class EpisodeAlignmentModel {
         waveformOverviewProgress = 0
         if keepingSnapshot { return }
         waveformOverviewTracks = []
+        cutPreviewProjection = nil
         waveformOverviewStrokes = [:]
         waveformOverviewIndices = [:]
         waveformOverviewAlignedIndices = [:]
-        waveformOverviewDisplayGains = [:]
         waveformOverviewProjectionErrors = [:]
         waveformOverviewRefusals = []
         waveformOverviewMap = nil
@@ -1938,9 +1935,16 @@ final class EpisodeAlignmentModel {
         if let track = sourceTimeSoloTrack {
             return 0...max(0.1, Double(track.envelope.totalFrames) / Double(track.envelope.sampleRate))
         }
-        return AlignmentWaveformProjection.overviewExtent(
-            indices: waveformOverviewIndices.values, mappedOnly: true
-        ) ?? 0...max(0.1, enabledTimelineEnd)
+        return waveformOverviewExtent(mappedOnly: true) ?? 0...max(0.1, enabledTimelineEnd)
+    }
+
+    private func waveformOverviewExtent(mappedOnly: Bool) -> ClosedRange<Double>? {
+        guard let projection = cutPreviewProjection else {
+            return AlignmentWaveformProjection.overviewExtent(indices: waveformOverviewIndices.values, mappedOnly: mappedOnly)
+        }
+        guard let extent = AlignmentWaveformProjection.overviewExtent(
+            indices: waveformOverviewAlignedIndices.values, mappedOnly: mappedOnly) else { return nil }
+        return projection.displayRange(forOriginalRange: extent)
     }
 
     private var sourceTimeSoloTrack: AlignmentWaveformTrack? {
@@ -1979,15 +1983,17 @@ final class EpisodeAlignmentModel {
         auditionLabel = "Preparing the production mix."
         let requestedRange = interval
         let permitsCycle = repeating != false
+        let requestedModel = document.store.residentModel
         transportTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let compositionStarted = ContinuousClock.now
-                let composition = try await runtime.programComposition(model: document.store.residentModel, episode: episodeID)
-                let production = try EpisodeProductionProjection(episode: episode, composition: composition)
+                let program = try await runtime.playbackProgram(model: requestedModel, episode: episodeID)
+                guard generation == auditionGeneration else { throw CancellationError() }
+                let production = program.production
                 startup.record(.composition, since: compositionStarted)
                 guard let extent = production.episodeFrames else { throw MixerFailure.invalidRecipe("the episode is empty") }
-                let timeline = composition.timeline
+                let timeline = production.composition.timeline
                 let rate = Double(AudioArrangement.frameRate)
                 guard let position = presentationTimeline.programTime(forDisplayTime: waveformPlayheadSeconds) else {
                     throw ManualCutReviewFailure(reason: "Removed dialogue in Show cut is review-only. Hide the cut or choose a production position before playing the mix.")
@@ -2007,7 +2013,7 @@ final class EpisodeAlignmentModel {
                 let schedule = try AlignedAuditionSchedule(startSeconds: start, endSeconds: last)
                 let frames = schedule.firstFrame..<schedule.endFrame
                 let bounds = requestedRange == nil ? extent : frames
-                _ = try await mixer.prepare(programFrames: bounds, startup: startup)
+                _ = try await mixer.prepare(programFrames: bounds, startup: startup, program: program)
                 guard generation == auditionGeneration else { throw CancellationError() }
                 productionTimeline = timeline
                 let prepared = try mixer.makePlayback(output: audioPlayback, startup: startup)
@@ -2076,6 +2082,7 @@ final class EpisodeAlignmentModel {
     func playEnabledTracks(interval: ClosedRange<Double>? = nil, repeatInterval: Bool? = nil,
                            repeatWhile: (@MainActor @Sendable () -> Bool)? = nil, applyingCuts: Bool = true) {
         guard !refusePlaybackDuringExport() else { return }
+        let startup = ProductionPlaybackStartup()
         listening.usesProductionMix = false
         adoptCachedPresentation()
         let sourceTimeTrack = sourceTimeSoloTrack
@@ -2149,7 +2156,7 @@ final class EpisodeAlignmentModel {
             let prepared = RegularAudioPlayback(runtime: runtime, model: snapshot, episode: episode,
                 output: audioPlayback, sources: sources, availableSources: availableSources,
                 applyingCuts: usesCuts, revealingCut: revealingCut, timebase: timebase,
-                presentation: usesCuts && audioEditor.hasArrangement ? presentationTimeline : nil)
+                presentation: usesCuts && audioEditor.hasArrangement ? presentationTimeline : nil, startup: startup)
             sourcePlayback = prepared
             document.store.registerListening(prepared)
             let lower = requestedRange == nil
@@ -2670,42 +2677,13 @@ final class EpisodeAlignmentModel {
         }
     }
 
-    private func publishCutWaveformPreview(_ preview: AlignmentWaveformProjection.Prepared) {
-        waveformTilesVersion = UUID()
-        waveformOverviewStrokes = preview.strokes
-        waveformOverviewIndices = preview.indices
-        waveformOverviewDisplayGains = preview.gains
-        waveformOverviewSnapshotID = UUID()
-    }
-
-    private func refreshCutWaveformPreview() {
-        guard projectingCutView, hasCutWaveformPreview else { return }
-        cutPreviewTask?.cancel()
-        let start = max(-86_400, waveformStartSeconds)
-        let end = min(86_400, waveformStartSeconds + waveformDurationSeconds)
-        guard start.isFinite, end.isFinite, end > start else { return }
-        let generation = waveformGeneration
-        let modelGeneration = document?.store.modelGeneration
-        let projection = appliedPresentation
-        let aligned = waveformOverviewAlignedIndices
-        cutPreviewTask = Task { [weak self] in
-            do {
-                let preview = try await AlignmentWaveformProjection.reproject(
-                    alignedIndices: aligned, projection: projection, window: start...end)
-                try Task.checkCancellation()
-                guard let self, generation == waveformGeneration, projectingCutView,
-                      hasCutWaveformPreview, document?.store.modelGeneration == modelGeneration else { return }
-                publishCutWaveformPreview(preview)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard let self, generation == waveformGeneration else { return }
-                lastError = "The cut viewport could not be updated: \(error)."
-            }
-        }
+    private func reportCutCoverage(since started: ContinuousClock.Instant, detail: Bool) {
+        let available = waveformTracks.count { overviewDrawingIndex(for: $0.id) != nil }
+        ProductionPlaybackStartup.reportCut(started: started, detail: detail, tracks: waveformTracks.count, covered: available)
     }
 
     func synchronizeCuts() {
+        let started = ContinuousClock.now
         guard let episode = document?.store.residentModel.episode(episodeID) else { return }
         do {
             if let id = listening.expandedManualCutID, !episode.activeManualCuts.contains(where: { $0.id == id }) {
@@ -2747,22 +2725,29 @@ final class EpisodeAlignmentModel {
                 map: waveformOverviewMap, mapWarning: nil)
             let alignedOverview = loadedOverviewEpisode.map {
                 EpisodeMediaInputs($0) == EpisodeMediaInputs(episode)
-            } == true && waveformOverviewMap == map ? waveformOverviewAlignedIndices : [:]
-            let previewStart = max(-86_400, waveformStartSeconds)
-            let previewEnd = min(86_400, waveformStartSeconds + waveformDurationSeconds)
+            } == true && waveformOverviewMap == map && loadedWaveformEpisode.map {
+                EpisodeMediaInputs($0) == EpisodeMediaInputs(episode)
+            } == true ? waveformOverviewAlignedIndices : [:]
             let revealingCut = listening.expandedManualCutID
             isLoadingWaveforms = true
             projectingCutView = true
+            // Draw directly from immutable aligned measurements until full edited indices arrive.
+            // A viewport-sized snapshot would leave newly exposed ranges blank on pan or zoom.
+            cutPreviewProjection = alignedOverview.isEmpty ? nil : presentation
+            if hasCutWaveformPreview {
+                loadedWaveformEpisode = episode
+                loadedWaveformGeneration = modelGeneration
+                loadedOverviewEpisode = episode
+                waveformOverviewSnapshotID = UUID()
+                reportCutCoverage(since: started, detail: false)
+            }
             waveformMessage = "Updating the cut view; original recordings and alignment are unchanged."
             waveformTask = Task { [weak self] in
                 guard let self else { return }
                 defer {
                     if generation == waveformGeneration {
-                        cutPreviewTask?.cancel()
-                        cutPreviewTask = nil
                         isLoadingWaveforms = false
                         projectingCutView = false
-                        hasCutWaveformPreview = false
                         waveformTask = nil
                         if loadedWaveformEpisode == nil {
                             loadWaveforms()
@@ -2771,19 +2756,6 @@ final class EpisodeAlignmentModel {
                     }
                 }
                 do {
-                    if !alignedOverview.isEmpty, previewEnd > previewStart {
-                        let preview = try await AlignmentWaveformProjection.reproject(
-                            alignedIndices: alignedOverview, projection: presentation,
-                            window: previewStart...previewEnd)
-                        try Task.checkCancellation()
-                        guard generation == waveformGeneration, cutTimeline == timeline,
-                              document?.store.modelGeneration == modelGeneration else { return }
-                        publishCutWaveformPreview(preview)
-                        loadedWaveformEpisode = episode
-                        loadedWaveformGeneration = modelGeneration
-                        loadedOverviewEpisode = episode
-                        hasCutWaveformPreview = true
-                    }
                     #if DEBUG
                     if let delay = cutWaveformDetailDelayForTesting { try await Task.sleep(for: delay) }
                     #endif
@@ -2799,24 +2771,32 @@ final class EpisodeAlignmentModel {
                             retainingAlignedIndices: true)
                     }
                     try Task.checkCancellation()
-                    guard generation == waveformGeneration, cutTimeline == timeline,
-                          document?.store.modelGeneration == modelGeneration else { return }
+                    guard generation == waveformGeneration, appliedPresentation == presentation,
+                          let current = document?.store.residentModel.episode(episodeID),
+                          EpisodeMediaInputs(current) == EpisodeMediaInputs(episode),
+                          current.activeManualCuts == episode.activeManualCuts,
+                          current.audioArrangement?.insertionRegions == episode.audioArrangement?.insertionRegions,
+                          let currentGeneration = document?.store.modelGeneration else { return }
                     guard projectedOverview.errors.isEmpty else {
                         throw ManualCutReviewFailure(reason: projectedOverview.errors.values.sorted().joined(separator: "; "))
                     }
                     waveformCache = projectedCache
+                    if currentGeneration != modelGeneration {
+                        waveformCache.adoptPresentation(of: current, generation: currentGeneration)
+                    }
                     waveformTilesVersion = UUID()
                     waveformOverviewStrokes = projectedOverview.strokes
                     waveformOverviewIndices = projectedOverview.indices
                     waveformOverviewAlignedIndices = projectedOverview.alignedIndices
-                    waveformOverviewDisplayGains = projectedOverview.gains
                     waveformOverviewSnapshotID = UUID()
                     // An empty startup reprojection is not a published source snapshot.
                     if loadedWaveformEpisode != nil {
-                        loadedWaveformEpisode = episode
-                        loadedWaveformGeneration = modelGeneration
+                        loadedWaveformEpisode = current
+                        loadedWaveformGeneration = currentGeneration
                     }
-                    if !overview.tracks.isEmpty { loadedOverviewEpisode = episode }
+                    if !overview.tracks.isEmpty { loadedOverviewEpisode = current }
+                    cutPreviewProjection = nil
+                    reportCutCoverage(since: started, detail: true)
                     waveformMessage = "Manual cuts ripple every aligned track. Original recordings and alignment are unchanged."
                     if waveformDurationSeconds <= 30 { scheduleScrubTile() }
                 } catch is CancellationError {

@@ -173,23 +173,41 @@ struct ManualCutsHostedTests {
         }))
         let started = ContinuousClock.now
         f.model.synchronizeCuts()
+        let immediatelyAvailable = f.model.hasUsableWaveformPresentation
+        #expect(immediatelyAvailable)
         try await wait { f.model.hasUsableWaveformPresentation || f.model.lastError != nil }
         let elapsed = started.duration(to: .now)
         #expect(elapsed < .milliseconds(500), "The viewport cannot wait for the full-detail refresh: \(elapsed)")
         #expect(f.model.lastError == nil && f.model.isLoadingWaveforms)
         #expect(f.model.trackProcessingOperation == nil,
             "The correct cut preview must not remain behind a blocking preparation overlay.")
-        let source = try #require(f.model.waveformOverviewTracks.first?.id)
-        let preview = try #require(f.model.waveformOverviewIndices[source])
-        #expect(!preview.isEmpty)
-        #expect(preview.strokes.allSatisfy { !($0.groupSeconds > 1 && $0.groupSeconds < 2) })
+        let track = try #require(f.model.waveformOverviewTracks.first)
+        let source = track.id
+        func preview() throws -> [AlignmentWaveformStroke] {
+            let index = try #require(f.model.overviewDrawingIndex(for: source))
+            return index.visible(start: f.model.waveformStartSeconds, duration: f.model.waveformDurationSeconds,
+                                 projection: f.model.cutPreviewProjection)
+        }
+        let initial = try preview()
+        #expect(!initial.isEmpty)
+        let drawsPreview = f.model.shouldDrawWaveformOverview(for: track)
+        #expect(drawsPreview, "Both lane layouts must draw the preview while exact tiles are hidden.")
+        #expect(initial.allSatisfy { !($0.groupSeconds > 1 && $0.groupSeconds < 2) })
         #expect(f.model.previewWaveformPlayhead(to: 0.5))
         f.model.listening.select(from: 0.5, to: 0.75, within: 0...6)
         #expect(f.model.listening.selection == 0.5...0.75)
         f.model.waveformStartSeconds = 7
         f.model.waveformDurationSeconds = 2
-        try await wait {
-            f.model.waveformOverviewIndices[source]?.hasVisible(start: 7, duration: 2) == true
+        let immediate = try preview()
+        #expect(!immediate.isEmpty, "A disjoint viewport must not have to wait for a preview task.")
+        #expect(immediate.allSatisfy { $0.groupSeconds > 7.9 })
+        for duration in [30.0, 31, 0.5] {
+            f.model.waveformDurationSeconds = duration
+            let drawing = f.model.shouldDrawWaveformOverview(for: track)
+            let index = try #require(f.model.overviewDrawingIndex(for: source))
+            let columns = index.displayColumns(start: 7, duration: duration, width: 360,
+                pixelsPerPoint: 2, projection: f.model.cutPreviewProjection).count
+            #expect(drawing && columns > 0, "No preview columns for a \(duration)-second viewport.")
         }
         #expect(f.model.isLoadingWaveforms && f.model.hasUsableWaveformPresentation)
         #expect(f.model.waveformTileSlices.isEmpty,
@@ -200,12 +218,8 @@ struct ManualCutsHostedTests {
         f.model.waveformStartSeconds = 0
         f.model.waveformDurationSeconds = 6
         f.model.synchronizeCuts()
-        try await wait {
-            f.model.hasUsableWaveformPresentation
-                && f.model.waveformOverviewIndices[source]?.strokes.contains {
-                    $0.groupSeconds > 1 && $0.groupSeconds < 2
-                } == true
-        }
+        let restored = try preview().contains { $0.groupSeconds > 1 && $0.groupSeconds < 2 }
+        #expect(restored)
         #expect(f.model.isLoadingWaveforms && f.model.trackProcessingOperation == nil)
         try await wait { !f.model.isLoadingWaveforms }
         #expect(f.model.hasUsableWaveformPresentation && f.model.lastError == nil)

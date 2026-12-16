@@ -253,19 +253,16 @@ enum AlignmentWaveformProjection {
 
     @concurrent
     static func reproject(alignedIndices: [SourceID: AlignmentWaveformStrokeIndex],
-                          projection: AudioTimelineProjection,
-                          window: ClosedRange<Double>? = nil) async throws -> Prepared {
+                          projection: AudioTimelineProjection) async throws -> Prepared {
         var result = Prepared()
         result.alignedIndices = alignedIndices
         for (source, aligned) in alignedIndices {
             try Task.checkCancellation()
-            let strokes = window.map {
-                aligned.projectedVisible(projection, start: $0.lowerBound, duration: $0.upperBound - $0.lowerBound)
-            } ?? projection.project(aligned.strokes)
+            let strokes = projection.project(aligned.strokes)
             let index = AlignmentWaveformStrokeIndex(strokes: strokes)
             result.strokes[source] = strokes
             result.indices[source] = index
-            result.gains[source] = window == nil ? index.normalizedGain : aligned.normalizedGain
+            result.gains[source] = index.normalizedGain
         }
         try Task.checkCancellation()
         return result
@@ -459,7 +456,8 @@ enum AlignmentWaveformProjection {
     static func displayColumns(
         strokes: [AlignmentWaveformStroke], start: Double, duration: Double,
         width: Double, pixelsPerPoint: Double,
-        draftEpoch: RecordingEpochID? = nil, ratePPM: Double = 0, offsetMilliseconds: Double = 0
+        draftEpoch: RecordingEpochID? = nil, ratePPM: Double = 0, offsetMilliseconds: Double = 0,
+        cutProjection: AudioTimelineProjection? = nil
     ) -> [DisplayColumn] {
         guard start.isFinite, duration.isFinite, duration > 0,
               width.isFinite, width > 0, pixelsPerPoint.isFinite, pixelsPerPoint > 0 else { return [] }
@@ -467,22 +465,12 @@ enum AlignmentWaveformProjection {
         guard pixelWidth.isFinite, pixelWidth > 0, pixelWidth < Double(Int.max / 4) else { return [] }
         let count = Int(ceil(pixelWidth))
         var columns = [(low: Float, high: Float)?](repeating: nil, count: count * 2)
-        for stroke in strokes {
-            let first: Double
-            let last: Double
-            if stroke.epoch == draftEpoch {
-                let rate = 1 + ratePPM / 1_000_000
-                first = stroke.groupRange.lowerBound * rate + offsetMilliseconds / 1_000
-                last = stroke.groupRange.upperBound * rate + offsetMilliseconds / 1_000
-            } else {
-                first = stroke.displayRange.lowerBound
-                last = stroke.displayRange.upperBound
-            }
+        func draw(_ stroke: AlignmentWaveformStroke, _ first: Double, _ last: Double) {
             let lower = (first - start) / duration * pixelWidth
             let upper = (last - start) / duration * pixelWidth
             guard lower.isFinite, upper.isFinite, upper >= lower,
                   upper >= 0, lower < pixelWidth,
-                  stroke.low.isFinite, stroke.high.isFinite, stroke.low <= stroke.high else { continue }
+                  stroke.low.isFinite, stroke.high.isFinite, stroke.low <= stroke.high else { return }
             let firstColumn = Int(max(0, lower).rounded(.down))
             let lastColumn = min(count - 1,
                 max(firstColumn, Int(min(pixelWidth, upper).rounded(.up)) - 1))
@@ -494,6 +482,19 @@ enum AlignmentWaveformProjection {
                     columns[key] = (min(prior.low, stroke.low), max(prior.high, stroke.high))
                 } else {
                     columns[key] = (stroke.low, stroke.high)
+                }
+            }
+        }
+        if let cutProjection {
+            cutProjection.forEachCutDisplayRange(in: strokes, draw)
+        } else {
+            for stroke in strokes {
+                if let draftEpoch, stroke.epoch == draftEpoch {
+                    let rate = 1 + ratePPM / 1_000_000
+                    draw(stroke, stroke.groupRange.lowerBound * rate + offsetMilliseconds / 1_000,
+                         stroke.groupRange.upperBound * rate + offsetMilliseconds / 1_000)
+                } else {
+                    draw(stroke, stroke.displayRange.lowerBound, stroke.displayRange.upperBound)
                 }
             }
         }

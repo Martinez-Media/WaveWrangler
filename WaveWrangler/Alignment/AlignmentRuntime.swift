@@ -69,6 +69,7 @@ actor AlignmentRuntime {
     private var seededFixtureDependents: Set<EpisodeID> = []
     private var productionValidationHook: (@Sendable () async throws -> Void)?
     private(set) var productionRecipeConstructionCount = 0
+    private(set) var programCompositionCount = 0
 
     func setProductionValidationHookForTesting(_ hook: (@Sendable () async throws -> Void)?) {
         productionValidationHook = hook
@@ -1106,9 +1107,33 @@ actor AlignmentRuntime {
         ])
     }
 
-    /// Freeze actual admitted identities/channels, not metadata guesses or sparse strip entries.
+    struct PlaybackProgram: Sendable {
+        let production: EpisodeProductionProjection
+        private let inputs: EpisodeProcessingInputs
+
+        fileprivate init(episode: Episode, composition: ProgramComposition) throws {
+            production = try EpisodeProductionProjection(episode: episode, composition: composition)
+            inputs = EpisodeProcessingInputs(episode)
+        }
+
+        func validate(_ episode: Episode) throws {
+            guard inputs.hasSameProgramInputs(as: EpisodeProcessingInputs(episode)) else {
+                throw MixerFailure.staleDependencies
+            }
+        }
+    }
+
+    func playbackProgram(model: ShowDocumentModel, episode id: EpisodeID) async throws -> PlaybackProgram {
+        guard let episode = model.episode(id) else { throw MixerFailure.staleDependencies }
+        let composition = try await programComposition(model: model, episode: id)
+        return try PlaybackProgram(episode: episode, composition: composition)
+    }
+
     func programComposition(model: ShowDocumentModel, episode episodeID: EpisodeID) async throws -> ProgramComposition {
         guard let episode = model.episode(episodeID) else { throw MixerFailure.staleDependencies }
+        #if DEBUG
+        programCompositionCount += 1
+        #endif
         var coverage: Range<Int64>?
         if episode.alignment?.acceptedMap != nil {
             _ = try await resolveSources(episode.sources)
@@ -1157,11 +1182,20 @@ actor AlignmentRuntime {
 
     func mixerRecipe(
         model: ShowDocumentModel, episode episodeID: EpisodeID, programFrames: Range<Int64>,
-        policy: MixerRenderPolicy = .init()
+        policy: MixerRenderPolicy = .init(), program: PlaybackProgram? = nil
     ) async throws -> MixerRecipe {
         guard let episode = model.episode(episodeID) else { throw MixerFailure.staleDependencies }
-        let composition = try await programComposition(model: model, episode: episodeID)
+        let composition: ProgramComposition
+        if let program {
+            try program.validate(episode)
+            composition = program.production.composition
+        } else {
+            composition = try await programComposition(model: model, episode: episodeID)
+        }
         let resolved = try await resolveSources(episode.sources)
+        if program != nil, episode.alignment?.acceptedMap != nil {
+            _ = try await pipeline.verifiedAcceptedMap(model: model, episode: episodeID)
+        }
         var snapshots: [MixerSourceSnapshot] = []
         for assignment in episode.speakerAssignments {
             guard assignment.primaryConfirmation == .userConfirmed, let primary = assignment.primary else {

@@ -159,11 +159,12 @@ public struct MixerRecipe: Sendable, Equatable {
             && episode.audioArrangement?.insertionRegions.isEmpty != false) || composition != nil else {
             throw MixerFailure.invalidRecipe("supplemental audio requires program projection and clip mixer routes")
         }
-        if let composition {
-            guard try ProgramTimeline(episode: episode, dialogueFrames: composition.timeline.dialogueFrames)
-                .composition() == composition else { throw MixerFailure.staleDependencies }
+        let production: EpisodeProductionProjection?
+        do {
+            production = try composition.map { try EpisodeProductionProjection(episode: episode, composition: $0) }
+        } catch EpisodeProductionError.staleComposition {
+            throw MixerFailure.staleDependencies
         }
-        let production = try composition.map { try EpisodeProductionProjection(episode: episode, composition: $0) }
         guard production != nil || episode.productionRange == nil else {
             throw MixerFailure.invalidRecipe("episode boundaries require a verified program projection")
         }

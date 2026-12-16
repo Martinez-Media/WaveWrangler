@@ -88,7 +88,7 @@ struct AlignmentWaveformView: View {
 
     private func hasWaveformSamples(_ track: AlignmentWaveformTrack) -> Bool {
         model.hasVisibleWaveformStrokes(for: track)
-            || model.waveformOverviewStrokes[track.id]?.isEmpty == false
+            || model.overviewDrawingIndex(for: track.id)?.isEmpty == false
     }
 
     private var fittedRowCount: Int {
@@ -711,8 +711,7 @@ struct AlignmentWaveformView: View {
                         }
                     }
                     ForEach(tracks) { track in
-                        if model.waveformDurationSeconds > 30
-                            || !model.hasVisibleWaveformStrokes(for: track) {
+                        if model.shouldDrawWaveformOverview(for: track) {
                             cachedOverviewDrawing(track: track, size: geometry.size, overlay: true)
                         }
                         retainedWaveformDrawing(track: track, size: geometry.size)
@@ -949,8 +948,7 @@ struct AlignmentWaveformView: View {
                                 )
                             }
                         }
-                        if model.waveformDurationSeconds > 30
-                            || !model.hasVisibleWaveformStrokes(for: track) {
+                        if model.shouldDrawWaveformOverview(for: track) {
                             cachedOverviewDrawing(track: track, size: geometry.size, overlay: false)
                         }
                         retainedWaveformDrawing(track: track, size: geometry.size)
@@ -1769,7 +1767,7 @@ struct AlignmentWaveformView: View {
 
     @ViewBuilder
     private func cachedOverviewDrawing(track: AlignmentWaveformTrack, size: CGSize, overlay: Bool) -> some View {
-        if let index = model.waveformOverviewIndices[track.id], !index.isEmpty {
+        if let index = model.overviewDrawingIndex(for: track.id), !index.isEmpty {
             let activeGroup = model.selectedRow?.groupID == track.group
             let shift = ((activeGroup ? model.groupDraftMilliseconds : 0)
                 + (model.pendingWaveformMove?.displayShift(for: track.group) ?? 0))
@@ -1779,11 +1777,11 @@ struct AlignmentWaveformView: View {
                 size: size, start: model.waveformStartSeconds - shift, duration: model.waveformDurationSeconds,
                 color: model.trackIdentity(track.id).color.opacity(overlay ? 0.8 : 1),
                 lineWidth: overlay ? (model.selectedWaveformSource == track.id ? 2 : 1.3) : 1.5,
-                gain: normalizeView ? model.waveformOverviewDisplayGains[track.id] ?? 1 : model.waveformInputGain(for: track),
+                gain: normalizeView ? index.normalizedGain : model.waveformInputGain(for: track),
                 draftEpoch: !activeGroup && model.waveformTimingIsDraft ? model.selection : nil,
                 draftRatePPM: model.waveformRatePPM,
                 draftOffsetMilliseconds: model.waveformOffsetMilliseconds,
-                displayScale: displayScale
+                displayScale: displayScale, projection: model.cutPreviewProjection
             )
             .equatable()
         }

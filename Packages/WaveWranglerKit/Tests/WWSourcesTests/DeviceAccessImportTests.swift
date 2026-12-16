@@ -80,6 +80,33 @@ struct DeviceAccessImportTests {
         #expect(try await reader.snapshot(for: source.key) != frozen)
     }
 
+    #if DEBUG
+    @Test func unchangedLedgerDecodesOnceButNeverMasksExternalReplacementOrFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ww-access-cache-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("access.json")
+        let reader = FileDeviceAccessStore(fileURL: url), writer = FileDeviceAccessStore(fileURL: url)
+        let source = record()
+        try await writer.save(source)
+        let original = try #require(try await reader.snapshot(for: source.key))
+        for _ in 0..<6 {
+            #expect(try await reader.record(for: source.key) == source)
+            #expect(try await reader.snapshot(for: source.key) == original)
+        }
+        #expect(await reader.decodeCount == 1)
+        try await writer.save(source)
+        let updated = try #require(try await reader.snapshot(for: source.key))
+        #expect(updated.mutationGeneration != original.mutationGeneration)
+        #expect(await reader.decodeCount == 2)
+        try Data(#"{"schemaVersion":99}"#.utf8).write(to: url, options: .atomic)
+        await #expect(throws: DeviceAccessStoreError.unsupportedNewerSchema(99)) {
+            try await reader.record(for: source.key)
+        }
+        try FileManager.default.removeItem(at: url)
+        await #expect(throws: DeviceAccessStoreError.self) { try await reader.snapshot(for: source.key) }
+    }
+    #endif
+
     @Test func fileMutationWitnessDoesNotDecodeOrAuthorizeCorruptRecords() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ww-access-witness-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

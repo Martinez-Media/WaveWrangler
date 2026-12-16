@@ -162,6 +162,7 @@ struct AlignmentProductionBuffer {
 
 /// The graph has one serial owner; neither refill nor its audio-clock watchdog needs the UI actor.
 final class AlignmentAudioPlayback: @unchecked Sendable {
+    static let sourceStartLead = 0.1
     private let queue = DispatchQueue(label: "com.wavewrangler.audio-output", qos: .userInitiated)
     private let graph: AlignmentAudioPlaybackGraph
     private let snapshots: AlignmentPlaybackSnapshotStore
@@ -724,7 +725,7 @@ private final class AlignmentAudioPlaybackGraph: @unchecked Sendable {
             clock = AlignmentPlaybackClock(startSeconds: Double(first) / Double(MixerRecipe.sampleRate),
                 duration: Double(scheduled.frameCount) / Double(MixerRecipe.sampleRate),
                 startedAt: Date().addingTimeInterval(lead))
-            diagnostics?.startup?.reportStarted()
+            diagnostics?.startup?.reportStarted(mode: .mix, lead: lead)
         } else if let clock {
             self.clock = AlignmentPlaybackClock(startSeconds: clock.startSeconds,
                 duration: Double(scheduled.frameCount) / Double(MixerRecipe.sampleRate), startedAt: clock.startedAt,
@@ -833,7 +834,7 @@ private final class AlignmentAudioPlaybackGraph: @unchecked Sendable {
             throw WaveformWindowError.invalidSamples
         }
         if first {
-            let lead = 0.1
+            let lead = AlignmentAudioPlayback.sourceStartLead
             transportHostTime = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: lead)
             clock = AlignmentPlaybackClock(
                 startSeconds: startSeconds, duration: representative.duration,

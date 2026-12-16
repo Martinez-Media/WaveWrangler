@@ -151,6 +151,61 @@ struct MixerHostedTests {
         #expect(f.model.mixer.processor !== failed && !startup.snapshot.reusedProcessor)
     }
 
+    @Test func sourceAndMixScheduleTheSameRangeBeforeAndAfterACut() async throws {
+        let f = try await ready(durationSeconds: 12)
+        defer { f.close() }
+        f.model.ensureWaveformOverview()
+        try await wait { !f.model.isLoadingOverview && !f.model.waveformOverviewTracks.isEmpty }
+        let episode = try #require(f.document.store.residentModel.episode(f.model.episodeID))
+        let revision = try #require(episode.alignment?.acceptedRevision)
+        for pass in 0..<3 {
+            if pass == 2 {
+                let cut = ManualEpisodeCut(alignmentRevision: revision, startFrame: 48_000, endFrame: 96_000)
+                try #require(f.document.store.apply("Cut playback fixture", { model throws(DomainError) in
+                    try model.settingCleanup(EpisodeCleanup(manualCuts: [cut]), in: episode.id)
+                }))
+                f.model.synchronizeCuts()
+                try await wait { f.model.hasUsableWaveformPresentation }
+            }
+            for mix in [false, true] {
+                if mix { f.model.playProductionMix(interval: 0...8, repeating: false) }
+                else { f.model.playEnabledTracks(interval: 0...8, repeatInterval: false) }
+                try await wait(f.model.lastError ?? f.model.auditionLabel) {
+                    f.model.isAuditioning || f.model.lastError != nil
+                }
+                let failure = f.model.lastError
+                try #require(failure == nil)
+                let snapshot = try #require(mix ? f.model.mixer.playbackDiagnosticsForTesting?.startup?.snapshot
+                    : f.model.sourceStartupForTesting)
+                let scheduled = try #require(snapshot.elapsed)
+                let lead = try #require(snapshot.lead)
+                let clockStart = f.model.playbackClockForTesting?.startSeconds
+                #expect(clockStart == 0)
+                print("PLAY_START mix=\(mix) pass=\(pass) scheduled=\(scheduled) lead=\(lead) stages=\(snapshot.stages)")
+                f.model.stopAudition()
+            }
+        }
+    }
+
+    @Test func preparedProgramReusesCompositionButRefusesAnInterveningCut() async throws {
+        let f = try await ready(durationSeconds: 8)
+        defer { f.close() }
+        let model = f.document.store.residentModel
+        let episode = try #require(model.episode(f.model.episodeID))
+        let revision = try #require(episode.alignment?.acceptedRevision)
+        let program = try await f.runtime.playbackProgram(model: model, episode: episode.id)
+        let before = await f.runtime.programCompositionCount
+        _ = try await f.model.mixer.prepare(programFrames: 0..<48_000, program: program)
+        let after = await f.runtime.programCompositionCount
+        #expect(before == after)
+        let cut = ManualEpisodeCut(alignmentRevision: revision, startFrame: 48_000, endFrame: 96_000)
+        let edited = try model.settingCleanup(EpisodeCleanup(manualCuts: [cut]), in: episode.id)
+        await #expect(throws: MixerFailure.staleDependencies) {
+            try await f.runtime.mixerRecipe(model: edited, episode: episode.id, programFrames: 0..<48_000,
+                                            program: program)
+        }
+    }
+
     @Test func productionRestartMeasuresColdAndRepeatedStarts() async throws {
         let f = try await ready(durationSeconds: 12)
         defer { f.close() }

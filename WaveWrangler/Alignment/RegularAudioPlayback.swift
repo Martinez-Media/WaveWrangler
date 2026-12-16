@@ -19,6 +19,7 @@ final class RegularAudioPlayback: Sendable {
     }
 
     private let runtime: AlignmentRuntime
+    let startup: ProductionPlaybackStartup
     private let model: ShowDocumentModel
     private let episode: EpisodeID
     private let output: AlignmentAudioPlayback
@@ -38,8 +39,9 @@ final class RegularAudioPlayback: Sendable {
          output: AlignmentAudioPlayback, sources: [SourceID], availableSources: [SourceID],
          applyingCuts: Bool, revealingCut: UUID?,
          timebase: AlignmentRuntime.AuditionTimebase = .acceptedTimeline,
-         presentation: AudioTimelineProjection? = nil) {
+         presentation: AudioTimelineProjection? = nil, startup: ProductionPlaybackStartup = .init()) {
         self.runtime = runtime
+        self.startup = startup
         self.model = model
         self.episode = episode.id
         self.output = output
@@ -125,8 +127,8 @@ final class RegularAudioPlayback: Sendable {
                      bounds: Range<Int64>, repeatWhile: (@MainActor @Sendable () -> Bool)?,
                      onSourcesJoined: @escaping @MainActor @Sendable () -> Void,
                      onBufferDeadline: @escaping @MainActor @Sendable () -> Void) async throws {
-        var startup = initial
-        guard let firstWindow = startup.next(), bounds.contains(initial.firstFrame),
+        var schedule = initial
+        guard let firstWindow = schedule.next(), bounds.contains(initial.firstFrame),
               bounds.upperBound == initial.endFrame else { throw WaveformWindowError.invalidWindow }
         let width = Int64(firstWindow.count)
         let cache = SourceCyclePCMCache(bounds: bounds, width: width) { [self] sources, frames in
@@ -170,10 +172,13 @@ final class RegularAudioPlayback: Sendable {
         }
         var queuedEnd = queueEnd(at: initial.firstFrame)
         var queue = makeQueue(from: initial.firstFrame, to: queuedEnd)
+        let reserveStarted = ContinuousClock.now
         await queue.start()
         var validation: Task<Void, Never>?
         do {
             try await queue.waitUntilReady()
+            startup.record(.rawReserve, since: reserveStarted)
+            startup.beginOutput()
             validation = Task { [self] in
                 do {
                     while true {
@@ -242,6 +247,7 @@ final class RegularAudioPlayback: Sendable {
                     availableSources: Set(availableSources), final: false, generation: outputGeneration,
                     meterSpeakers: meterSpeakers, programFrame: frames.lowerBound,
                     onSourcesJoined: onSourcesJoined, onBufferDeadline: onBufferDeadline)
+                if first { startup.reportStarted(mode: .source, lead: AlignmentAudioPlayback.sourceStartLead) }
                 first = false
                 try applyGains()
                 deviceFrame += Int64(frames.count)

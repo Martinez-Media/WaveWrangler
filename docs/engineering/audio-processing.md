@@ -152,6 +152,15 @@ changes and underruns stop visibly rather than inserting success-shaped silence.
 `WWAUDIO_UNDERRUN v=2` emits aggregate counts/times only, not PCM, paths or
 vendor state.
 
+`WWAUDIO_STARTUP` reports time from a Source or Mix request through initial
+scheduling, with the intentional host-clock lead reported separately. These
+are not acoustic latency measurements. Compare first, repeated and post-cut
+starts separately; the two paths can share already prepared source tiles.
+During a single production start, pass the verified playback program from
+range selection into mixer preparation. Recheck program dependencies after
+native capture and validate the composition against the current episode in
+the recipe. This reuses geometry, never source access or processed samples.
+
 Append/refill registration shares one output-queue operation and clock
 observation; a reservation may complete before its continuation is installed
 and must finish exactly once on stop/cancel. UI progress reads an immutable
@@ -211,6 +220,15 @@ checks; key geometry by actual media/timing inputs, not playhead updates.
 Do not recompute word indexes, normalization or cut geometry on every transport
 tick. Pointer/edit actions resolve the live projection at event time instead
 of trusting a drawing snapshot.
+
+During a cut, publish the current projection with the immutable aligned
+overview immediately. Both lane layouts query it for each viewport while
+old exact tiles are hidden, including at or below 30 seconds. Replace it
+with edited indices only when the timing, media and edit inputs still match.
+`WWWAVEFORM_CUT` reports index availability and publication time;
+`WWWAVEFORM_DRAW` reports preview drawing time and mapped/unmapped column
+counts combined. A gap can legitimately have no columns. Neither metric
+measures the physical display refresh.
 
 Adaptive timing icons require a viewport-sized `ZStack`; positioned icons in
 a bare `ForEach` stack vertically and displace the waveform. Native clip
