@@ -66,6 +66,54 @@ struct ExportLoudnessTests {
         #expect(throws: ExportFailure.self) { try invalid.append([.nan]) }
     }
 
+    @Test func quietHistoryContributesToLouderPeakAcrossWrapAndFlush() throws {
+        var isolated = ExportLoudnessMeter(sampleRate: 48_000, channels: 1)
+        try isolated.append([0.2, 0.95, 0.95])
+        let expected = try #require(isolated.finish().truePeakDBTP)
+        #expect(expected > 0)
+
+        var meter = ExportLoudnessMeter(sampleRate: 48_000, channels: 2)
+        try meter.append([1, 0])
+        try meter.append([Float](repeating: 0, count: 188 * 2))
+        // The quiet sample must still enter the FIR. Only the zero flush
+        // after the 192nd frame reveals the new intersample maximum.
+        try meter.append([0, 0.2])
+        try meter.append([0, 0.95, 0, 0.95])
+        let actual = meter.finish().truePeakDBTP
+        #expect(actual == expected)
+    }
+
+    @Test(arguments: [1, 2])
+    func planarVerificationMatchesInterleavedAndRejectsNonfiniteBlocks(channels: Int) throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000,
+                                               channels: AVAudioChannelCount(channels)))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_096))
+        let planes = try #require(buffer.floatChannelData)
+        var decoded = ExportLoudnessMeter(sampleRate: 48_000, channels: channels)
+        var interleaved = ExportLoudnessMeter(sampleRate: 48_000, channels: channels)
+        for first in stride(from: 0, to: 24_007, by: 4_096) {
+            let length = min(4_096, 24_007 - first)
+            buffer.frameLength = AVAudioFrameCount(length)
+            var samples = tone(first, count: length, rate: 48_000, channels: channels)
+            for frame in 0..<length {
+                if channels == 2 { samples[frame * 2 + 1] *= -2 }
+                for channel in 0..<channels {
+                    planes[channel][frame] = samples[frame * channels + channel]
+                }
+            }
+            try interleaved.append(samples)
+            try decoded.appendDecoded(buffer)
+        }
+        planes[0][0] = 1
+        planes[channels - 1][Int(buffer.frameLength) - 1] = .infinity
+        #expect(throws: ExportFailure.verification("Decoder produced nonfinite PCM")) {
+            try decoded.appendDecoded(buffer)
+        }
+        let actual = decoded.finish()
+        let expected = interleaved.finish()
+        #expect(actual == expected)
+    }
+
     @Test func customValidationAndDefault() throws {
         let settings = try ExportSettings(codec: .wave(.float32))
         #expect(try ExportDelivery(filename: "a.wav", settings: settings).normalization == .off)
@@ -112,6 +160,38 @@ struct ExportLoudnessTests {
                 try await sink(request.productionFrames.lowerBound + Int64(first), [mono, invertRight ? mono.map(-) : mono])
             }
         }
+    }
+
+    @Test func unevenRenderBlocksAndShortFinalConversionPreserveFloatPCM() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let request = try request(root, [delivery("out.wav", mode: .off)], seconds: 1)
+        let left = tone(0, count: 48_000, rate: 48_000, channels: 1, frequency: 317)
+        let right = tone(0, count: 48_000, rate: 48_000, channels: 1, frequency: 2_003, amplitude: 1.2)
+        let result = try await ExportJob().run(request, isCurrent: { true }) { sink in
+            for first in stride(from: 0, to: left.count, by: 3_997) {
+                let range = first..<min(first + 3_997, left.count)
+                try await sink(request.productionFrames.lowerBound + Int64(first),
+                               [Array(left[range]), Array(right[range])])
+            }
+        }
+        #expect(result.succeeded, "\(String(describing: result.problem))")
+        let file = try #require(result.published.first)
+        let audio = try AVAudioFile(forReading: file.url)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 4_096))
+        let planes = try #require(buffer.floatChannelData)
+        var offset = 0
+        while offset < left.count {
+            try audio.read(into: buffer)
+            let length = Int(buffer.frameLength)
+            try #require(length > 0 && offset + length <= left.count)
+            let range = offset..<(offset + length)
+            let matchesLeft = UnsafeBufferPointer(start: planes[0], count: length).elementsEqual(left[range])
+            let matchesRight = UnsafeBufferPointer(start: planes[1], count: length).elementsEqual(right[range])
+            #expect(matchesLeft && matchesRight, "Decoded block at frame \(offset)")
+            offset += length
+        }
+        #expect(audio.length == Int64(left.count))
     }
 
     @Test func normalizedOutputsUseOneRenderAndActualOutputLayouts() async throws {
@@ -215,7 +295,8 @@ struct ExportLoudnessTests {
             let job = ExportJob()
             let result = try await job.run(request, isCurrent: { true }, render: renderer(request), progress: { value in
                 if phase == "measurement", case .measuring = value.phase, value.completedFrames > 0 { await job.cancel() }
-                if phase == "verification", case .verifying = value.phase { await job.cancel() }
+                if phase == "verification", case .verifying = value.phase,
+                   value.completedFrames > 0, value.completedFrames < value.totalFrames { await job.cancel() }
             })
             #expect(result.problem?.kind == .canceled)
             #expect(result.published.isEmpty && result.cleanupErrors.isEmpty)
@@ -402,7 +483,7 @@ struct ExportLoudnessTests {
         ])
         let result = try await ExportJob(temporaryDirectory: root).run(request, isCurrent: { true },
             render: transientRenderer(request, frequency: 16_997), progress: { progress in
-                guard progress.phase == .verifying(delivery: 1) else { return }
+                guard progress.phase == .verifying(delivery: 1), progress.completedFrames == 0 else { return }
                 do {
                     let staging = try #require(FileManager.default.contentsOfDirectory(at: root,
                         includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix(".ww-export-job-") })

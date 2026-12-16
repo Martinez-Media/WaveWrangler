@@ -14,7 +14,8 @@ final class EpisodeExportService {
         case failed(String)
     }
     private weak var document: ShowDocument?
-    @ObservationIgnored private let job = ExportJob()
+    @ObservationIgnored private var job = ExportJob()
+    @ObservationIgnored private var retryRuntime: AlignmentRuntime?
     private(set) var isRunning = false
     private(set) var progress = ExportJobProgress(phase: .idle, completedFrames: 0, totalFrames: 0)
     private(set) var lastResult: ExportJobResult?
@@ -29,8 +30,27 @@ final class EpisodeExportService {
         await job.cancel()
     }
 
-    func run(episode id: EpisodeID, runtime: AlignmentRuntime, userSelectedDirectory: URL,
-             deliveries: [EpisodeExportDelivery]) async throws -> ExportJobResult {
+    func releaseRetry() {
+        guard !isRunning, retryRuntime != nil else { return }
+        retryRuntime = nil
+        job = ExportJob()
+    }
+
+    func retryPublication(to directory: URL) async throws -> ExportJobResult {
+        guard let runtime = retryRuntime else { throw ExportFailure.invalidState }
+        return try await perform(runtime: runtime) { document in
+            self.state = .running
+            return try await self.job.retryPublication(to: directory, protectedLocations: document.fileURL.map { [$0] } ?? [],
+                                                       progress: self.reportProgress)
+        }
+    }
+
+    private var reportProgress: ExportJob.Progress {
+        { [weak self] value in await MainActor.run { self?.progress = value } }
+    }
+
+    private func perform(runtime: AlignmentRuntime,
+                         operation: (ShowDocument) async throws -> ExportJobResult) async throws -> ExportJobResult {
         guard !isRunning, let document, !document.mixerTransactions.isClosed else {
             throw ExportFailure.invalidState
         }
@@ -38,26 +58,48 @@ final class EpisodeExportService {
         state = .preparing
         cancellationRequested = false
         defer { isRunning = false }
-        lastResult = nil
         progress = .init(phase: .preflight, completedFrames: 0, totalFrames: 0)
         do {
             // Capture fullStateForDocument, stop only this show's transports and retire live effects.
             try await document.mixerTransactions.barrier(replacingInstances: true, capturingAllLoadedState: true) {}
             try await runtime.productionRetirements.wait()
             try checkCancellation()
+            let result = try await operation(document)
+            retryRuntime = result.canRetryPublication ? runtime : nil
+            lastResult = result
+            state = result.succeeded ? .completed : result.problem?.kind == .canceled ? .canceled
+                : .failed(result.problem?.message ?? "Export cleanup failed")
+            return result
+        } catch {
+            if error is CancellationError {
+                state = .canceled
+                progress = .init(phase: .canceled, completedFrames: 0, totalFrames: 0)
+            } else {
+                state = .failed(EpisodeExportWording.error(error))
+                progress = .init(phase: .failed, completedFrames: 0, totalFrames: 0)
+            }
+            throw error
+        }
+    }
+
+    func run(episode id: EpisodeID, runtime: AlignmentRuntime, userSelectedDirectory: URL,
+             deliveries: [EpisodeExportDelivery]) async throws -> ExportJobResult {
+        guard !isRunning else { throw ExportFailure.invalidState }
+        releaseRetry()
+        lastResult = nil
+        return try await perform(runtime: runtime) { document in
             let snapshot = document.store.residentModel
             let generation = document.store.modelGeneration
-            guard let episode = snapshot.episode(id),
+            guard snapshot.episode(id) != nil,
                   document.verifiedModel?.hasSameMediaInputs(as: snapshot, in: id) == true else {
                 throw MixerFailure.staleDependencies
             }
-            let composition = try await runtime.programComposition(model: snapshot, episode: id)
-            let production = try EpisodeProductionProjection(episode: episode, composition: composition)
-            guard let frames = production.episodeFrames, !frames.isEmpty else {
+            let program = try await runtime.playbackProgram(model: snapshot, episode: id)
+            guard let frames = program.production.episodeFrames, !frames.isEmpty else {
                 throw ExportFailure.invalidSettings("The episode has no resolved Episode Start/End range")
             }
             let recipe = try await runtime.mixerRecipe(model: snapshot, episode: id, programFrames: frames,
-                                                       policy: .init(tail: .truncate))
+                                                       policy: .init(tail: .truncate), program: program)
             let metadata = try snapshot.resolvedPublication(for: id)
             let outputs = try deliveries.map { try ExportMetadataAdapter.delivery(metadata, selection: $0) }
             let request = try ExportJobRequest(userSelectedDirectory: userSelectedDirectory,
@@ -105,7 +147,7 @@ final class EpisodeExportService {
             }
             try checkCancellation()
             state = .running
-            let result = try await job.run(request, isCurrent: current, validateSources: validateSources, render: { sink in
+            return try await job.run(request, isCurrent: current, validateSources: validateSources, render: { sink in
                 do {
                     try await runtime.renderProductionOffline(recipe: recipe, model: snapshot, isCurrent: current) { output in
                         try await sink(output.firstFrame, output.channels)
@@ -113,22 +155,7 @@ final class EpisodeExportService {
                 } catch MixerFailure.staleDependencies {
                     throw ExportJobProblem(kind: .stale, message: "The document or source admission changed. Restart export.")
                 }
-            }, progress: { [weak self] value in
-                await MainActor.run { self?.progress = value }
-            })
-            lastResult = result
-            state = result.succeeded ? .completed : result.problem?.kind == .canceled ? .canceled
-                : .failed(result.problem?.message ?? "Export cleanup failed")
-            return result
-        } catch {
-            if error is CancellationError {
-                state = .canceled
-                progress = .init(phase: .canceled, completedFrames: 0, totalFrames: 0)
-            } else {
-                state = .failed(error.localizedDescription)
-                progress = .init(phase: .failed, completedFrames: 0, totalFrames: 0)
-            }
-            throw error
+            }, progress: reportProgress)
         }
     }
 

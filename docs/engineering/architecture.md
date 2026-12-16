@@ -105,6 +105,11 @@ inactive candidate for the next compatible start, never a second active
 renderer. Only the processor actor can transfer its unedited native chain;
 the old actor relinquishes it before the new owner is published.
 
+`EpisodeExportService` owns one export at a time for the document. While its
+result sheet remains open it can retain the failed job's original currency
+checks and pending verified files for explicit publication retry. The sheet
+does not own an encoder or grant access to arbitrary recovery paths.
+
 Review, Mixer, Alignment, and Recordings & Speakers share one bottom workbench
 and can be detached independently. The right inspector exposes Selection and
 Episode contexts; revealing a workbench does not reveal a second inspector.

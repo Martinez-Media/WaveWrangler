@@ -1,4 +1,5 @@
 import Accelerate
+import AVFAudio
 import Foundation
 
 public enum ExportNormalization: Sendable, Equatable {
@@ -81,10 +82,29 @@ struct ExportLoudnessMeter {
         guard samples.count % channels == 0, samples.allSatisfy(\.isFinite) else {
             throw ExportFailure.invalidPCM("Loudness measurement requires complete finite PCM")
         }
-        for first in stride(from: 0, to: samples.count, by: channels) {
+        let stride = channels
+        appendValidated(frameCount: samples.count / stride) { samples[$0 * stride + $1] }
+    }
+
+    mutating func appendDecoded(_ buffer: AVAudioPCMBuffer) throws {
+        guard !buffer.format.isInterleaved, buffer.format.channelCount == channels,
+              let planes = buffer.floatChannelData else {
+            throw ExportFailure.verification("Expected planar Float32 PCM")
+        }
+        let count = Int(buffer.frameLength)
+        for channel in 0..<channels {
+            guard UnsafeBufferPointer(start: planes[channel], count: count).allSatisfy(\.isFinite) else {
+                throw ExportFailure.verification("Decoder produced nonfinite PCM")
+            }
+        }
+        appendValidated(frameCount: count) { planes[$1][$0] }
+    }
+
+    private mutating func appendValidated(frameCount: Int, sample: (Int, Int) -> Float) {
+        for frame in 0..<frameCount {
             var sum = 0.0
             for channel in 0..<channels {
-                let value = Double(samples[first + channel])
+                let value = Double(sample(frame, channel))
                 let weighted = filters[channel].process(value)
                 sum += weighted * weighted
                 peak.append(value, channel: channel)
@@ -164,7 +184,7 @@ private struct KFilter {
 /// Four-times polyphase reconstruction, 64 input taps/phase, Blackman-windowed sinc.
 /// Includes raw samples and zero-extension at both edges. Delay exists only inside the meter.
 private struct TruePeak {
-    private static let coefficients: [[Double]] = (0..<4).map { phase in
+    private static let coefficients: [Double] = (0..<4).flatMap { phase -> [Double] in
         var taps = (0..<64).map { index -> Double in
             let x = Double(63 - index) - 32 + Double(phase) / 4
             let sinc = abs(x) < 1e-12 ? 1 : sin(.pi * x) / (.pi * x)
@@ -175,33 +195,53 @@ private struct TruePeak {
         for index in taps.indices { taps[index] /= sum }
         return taps
     }
-    private var history: [[Double]]
-    private var positions: [Int]
+    // A dot product cannot exceed max(abs(input)) × sum(abs(taps)). Allow
+    // ample slack for Double rounding in both the bound and vDSP's reduction.
+    private static let gainBound = (0..<4).map { phase in
+        coefficients[(phase * 64)..<(phase * 64 + 64)].reduce(0.0) { $0 + abs($1) }
+    }.max()! * 1.01
+    private let channels: Int
+    private var history: [Double]
+    private var position = 0
+    private var previousBlockPeak = 0.0
+    private var blockPeak = 0.0
     private var maximum = 0.0
     init(channels: Int) {
-        history = [[Double]](repeating: [Double](repeating: 0, count: 128), count: channels)
-        positions = [Int](repeating: 0, count: channels)
+        self.channels = channels
+        history = [Double](repeating: 0, count: channels * 128)
     }
     mutating func append(_ value: Double, channel: Int) {
         maximum = max(maximum, abs(value))
-        let position = positions[channel]
-        history[channel][position] = value
-        history[channel][position + 64] = value
-        let start = (position + 1) % 64
-        history[channel].withUnsafeBufferPointer { data in
-            for taps in Self.coefficients {
-                var result = 0.0
-                taps.withUnsafeBufferPointer {
-                    vDSP_dotprD(data.baseAddress! + start, 1, $0.baseAddress!, 1, &result, 64)
+        blockPeak = max(blockPeak, abs(value))
+        let base = channel * 128
+        history[base + position] = value
+        history[base + position + 64] = value
+        let next = (position + 1) % 64
+        // The last 64 samples always lie in these two blocks, even across
+        // append boundaries and during the zero flush. Keep history either way.
+        if max(previousBlockPeak, blockPeak) * Self.gainBound > maximum {
+            history.withUnsafeBufferPointer { data in
+                Self.coefficients.withUnsafeBufferPointer { taps in
+                    for phase in 0..<4 {
+                        var result = 0.0
+                        vDSP_dotprD(data.baseAddress! + base + next, 1,
+                                    taps.baseAddress! + phase * 64, 1, &result, 64)
+                        maximum = max(maximum, abs(result))
+                    }
                 }
-                maximum = max(maximum, abs(result))
             }
         }
-        positions[channel] = start
+        if channel == channels - 1 {
+            position = next
+            if next == 0 {
+                previousBlockPeak = blockPeak
+                blockPeak = 0
+            }
+        }
     }
     mutating func finish() -> Double? {
         for _ in 0..<64 {
-            for channel in history.indices { append(0, channel: channel) }
+            for channel in 0..<channels { append(0, channel: channel) }
         }
         return maximum > 0 ? 20 * log10(maximum) : nil
     }

@@ -72,6 +72,16 @@ final class ExportOwnedArtifact {
         try destinationCopyWitness(in: directory, bytes: witness.bytes) == witness
     }
 
+    func commitCheck(in directory: Int32) -> @Sendable () throws -> Bool {
+        { [name, descriptor, witness] in
+            var current = stat(), retained = stat()
+            return fstatat(directory, name, &current, AT_SYMLINK_NOFOLLOW) == 0
+                && fstat(descriptor, &retained) == 0 && current.st_nlink == 1 && retained.st_nlink == 1
+                && current.st_mode & S_IFMT == S_IFREG && retained.st_mode & S_IFMT == S_IFREG
+                && ExportOutputWitness(current) == witness && ExportOutputWitness(retained) == witness
+        }
+    }
+
     /// Immediately after pwrite, a provider can touch metadata between the two stat calls.
     /// Never checkpoint a torn observation or accept an unexpected length or identity.
     func checkpointDestinationCopy(in directory: Int32, expectedBytes: Int64,

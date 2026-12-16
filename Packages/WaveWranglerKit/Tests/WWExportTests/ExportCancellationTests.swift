@@ -49,6 +49,41 @@ struct ExportCancellationTests {
         #expect(!FileManager.default.fileExists(atPath: staging.appendingPathComponent("production.f32").path))
     }
 
+    @Test(arguments: [false, true])
+    func cancellationInterruptsCoordinatedAdmissionBeforeRename(explicit: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("ww-move-cancel-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let job = ExportJob(temporaryDirectory: root)
+        let request = try ExportJobRequest(userSelectedDirectory: root, protectedLocations: [],
+            productionFrames: 0..<4_096, deliveries: [
+                ExportDelivery(filename: "out.wav", settings: .init(codec: .wave(.float32)))
+            ])
+        let started = AsyncStream<Void>.makeStream()
+        let admissions = Atomic<Int>(0)
+        let task = Task {
+            try await job.run(request, isCurrent: { true }, validateSources: {
+                if await job.progress.phase == .publishing,
+                   admissions.wrappingAdd(1, ordering: .relaxed).newValue == 2 {
+                    started.continuation.yield()
+                    try await Task.sleep(for: .seconds(10))
+                }
+                return true
+            }, render: { sink in
+                try await sink(0, Array(repeating: [Float](repeating: 0.1, count: 4_096), count: 2))
+            })
+        }
+        defer { task.cancel() }
+        try #require(await event(started.stream))
+        let start = ContinuousClock.now
+        if explicit { await job.cancel() } else { task.cancel() }
+        let result = try await task.value
+        #expect(start.duration(to: .now) < .seconds(5))
+        #expect(result.problem?.kind == .canceled && result.published.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
     private func event(_ stream: AsyncStream<Void>) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {

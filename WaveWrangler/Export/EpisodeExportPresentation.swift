@@ -76,6 +76,7 @@ final class EpisodeExportPresentation {
         preparationID = UUID()
         preparing = false
         owner?.exportPresented = false
+        if result?.canRetryPublication == true { service?.releaseRetry() }
         owner = nil
         runtime = nil
         preparedModel = nil
@@ -173,7 +174,14 @@ final class EpisodeExportPresentation {
         } catch { return EpisodeExportWording.error(error) }
     }
 
-    func chooseDirectory() {
+    func chooseDirectoryForRetry() {
+        guard result?.canRetryPublication == true else { return }
+        chooseDirectory(retry: true)
+    }
+
+    func chooseDirectory() { chooseDirectory(retry: false) }
+
+    private func chooseDirectory(retry: Bool) {
         guard !isRunning, let window = owner?.window else { return }
         let panel = NSOpenPanel()
         panel.title = "Choose Export Folder"
@@ -189,6 +197,7 @@ final class EpisodeExportPresentation {
                 guard let self, self.presentationID == presentation, self.isPresented,
                       response == .OK, let url = panel.url else { return }
                 self.directory = url
+                if retry { self.retryPublication() }
             }
         }
     }
@@ -240,6 +249,25 @@ final class EpisodeExportPresentation {
                 } catch { message = EpisodeExportWording.error(error) }
             }
         } catch { message = EpisodeExportWording.error(error) }
+    }
+
+    func retryPublication() {
+        guard !isRunning, result?.canRetryPublication == true, let document, let directory else { return }
+        starting = true
+        message = nil
+        task = Task {
+            defer { starting = false; task = nil }
+            do {
+                let completed = try await document.exportJobs.retryPublication(to: directory)
+                result = completed
+                message = nil
+                do {
+                    try preferences(document).save(options, directory: directory, succeeded: completed.succeeded)
+                } catch { message = "Files exported, but choices could not be remembered: \(EpisodeExportWording.error(error))" }
+            } catch is CancellationError {
+                message = "Retry canceled. Previously published files are unchanged."
+            } catch { message = EpisodeExportWording.error(error) }
+        }
     }
 
     func cancel() {

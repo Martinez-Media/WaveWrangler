@@ -1806,14 +1806,13 @@ actor AlignmentRuntime {
         let keys = Set((recipe.routes.map(\.source.source) + recipe.audioSources.map(\.source)).map {
             DeviceAccessKey(showID: showID, sourceID: $0)
         }).sorted { $0.description < $1.description }
-        var snapshots: [DeviceAccessSnapshot] = []
-        for key in keys {
-            guard let snapshot = try await store.snapshot(for: key) else {
+        let snapshots = try await store.snapshots(for: Set(keys))
+        return try keys.map { key in
+            guard let snapshot = snapshots[key] else {
                 throw NativeSourcePreparationFailure.notAuthorized
             }
-            snapshots.append(snapshot)
+            return snapshot
         }
-        return snapshots
     }
 
     /// Revalidate the frozen recipe without reconstructing program geometry and routes. Those pure

@@ -39,6 +39,7 @@ enum ExportVerifier {
     /// Reopen and fully decode a staged result, bounded to 4096 frames per read.
     /// Lossy codecs can expose priming/padding: MP3 <=2304, AAC <=3072 frames; PCM must be exact.
     static func verify(url: URL, settings: ExportSettings, expectedFrames: Int64,
+                       progress: @Sendable (Int64) async -> Void = { _ in },
                        check: @Sendable () async throws -> Void = {}) async throws -> VerifiedExport {
         try Task.checkCancellation()
         guard expectedFrames > 0 else { throw ExportFailure.verification("Expected frame count must be positive") }
@@ -74,7 +75,7 @@ enum ExportVerifier {
             throw ExportFailure.verification("Encoded format does not match settings")
         }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4_096),
-              let channels = buffer.floatChannelData else {
+              buffer.floatChannelData != nil else {
             throw ExportFailure.verification("Cannot allocate decode buffer")
         }
         var decoded: Int64 = 0
@@ -101,18 +102,9 @@ enum ExportVerifier {
             guard decoded <= expectedFrames + tolerance else {
                 throw ExportFailure.verification("Decoded output is too long")
             }
-            for channel in 0..<settings.channels {
-                guard UnsafeBufferPointer(start: channels[channel], count: count).allSatisfy(\.isFinite) else {
-                    throw ExportFailure.verification("Decoder produced nonfinite PCM")
-                }
-            }
-            var samples = [Float](repeating: 0, count: count * settings.channels)
-            for frame in 0..<count {
-                for channel in 0..<settings.channels {
-                    samples[frame * settings.channels + channel] = channels[channel][frame]
-                }
-            }
-            try meter.append(samples)
+            try meter.appendDecoded(buffer)
+            await progress(decoded)
+            try Task.checkCancellation()
         }
         guard decoded > 0, abs(decoded - expectedFrames) <= tolerance else {
             throw ExportFailure.verification("Decoded duration does not match input")

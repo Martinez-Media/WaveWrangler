@@ -23,10 +23,10 @@ struct EpisodeExportSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let result = model.result {
-                        completion(result)
-                    } else if model.isRunning {
+                    if model.isRunning {
                         progress
+                    } else if let result = model.result {
+                        completion(result)
                     } else {
                         range
                         formatOptions
@@ -338,8 +338,10 @@ struct EpisodeExportSheet: View {
             } else {
                 ProgressView().controlSize(.small)
             }
-            Text("Outputs: " + EpisodeExportFormat.allCases.filter { model.options.formats.contains($0) }
-                .map(\.title).joined(separator: ", "))
+            let published = Set(model.result?.published.map { $0.settings.codec.fileExtension } ?? [])
+            Text("Outputs: " + EpisodeExportFormat.allCases.filter {
+                model.options.formats.contains($0) && !published.contains($0.fileExtension)
+            }.map(\.title).joined(separator: ", "))
             Text("You can cancel. Keep this window open until verification and cleanup finish.")
                 .foregroundStyle(.secondary)
         }
@@ -352,11 +354,21 @@ struct EpisodeExportSheet: View {
             if let problem = result.problem {
                 Text(problem.kind == .canceled ? "Export was canceled." : problem.message)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if problem.kind == .canceled, let retained = result.retainedDirectory {
+                    Text("Unpublished files were retained at \(retained.path).")
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
             }
             ForEach(result.cleanupErrors, id: \.self) { error in
                 Text("Cleanup problem: \(error)").textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            if !result.succeeded {
+            if result.canRetryPublication {
+                Text("Retry publishes only the missing files without rendering again. Previously published files stay where they are. Closing this sheet ends the retry session.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let folder = model.directory {
+                    Text(folder.path).font(.caption).textSelection(.enabled)
+                }
+            } else if !result.succeeded {
                 Text("Only the files listed below were published. Nothing was overwritten. For collisions, use a different base name or folder.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -396,6 +408,12 @@ struct EpisodeExportSheet: View {
                 Button("Cancel Export…") { confirmingCancel = true }
                     .accessibilityIdentifier("ww.export.cancel")
             } else {
+                if model.result?.canRetryPublication == true {
+                    Button("Retry in Another Folder…") { model.chooseDirectoryForRetry() }
+                        .accessibilityIdentifier("ww.export.retryFolder")
+                    Button("Retry Unpublished Files") { model.retryPublication() }
+                        .accessibilityIdentifier("ww.export.retry")
+                }
                 Button(model.result == nil ? "Cancel" : "Done") { model.dismiss() }
                     .keyboardShortcut(.cancelAction).accessibilityIdentifier("ww.export.close")
                 if model.result == nil {

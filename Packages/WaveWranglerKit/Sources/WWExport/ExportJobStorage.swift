@@ -1,16 +1,102 @@
 import Darwin
 import Foundation
+import Synchronization
+
+/// A provider may delay a move. Keep its synchronous accessor on one blocking
+/// lane, and admit the frozen inputs *after* coordination is granted. Only the
+/// coordinator's documented cancellation method crosses threads.
+final class ExportMove: Sendable {
+    private let lane = DispatchQueue(label: "com.wavewrangler.export-move", qos: .userInitiated)
+    // Foundation allows cancel from any thread. The lane alone calls coordinate.
+    private final class Coordinator: @unchecked Sendable {
+        let value = NSFileCoordinator(filePresenter: nil)
+    }
+    private let coordinator = Mutex<Coordinator?>(nil)
+    private let validation = Mutex<Task<Void, Never>?>(nil)
+    private let canceled = Atomic(false)
+
+    func cancel() {
+        canceled.store(true, ordering: .releasing)
+        coordinator.withLock { $0 }?.value.cancel()
+        validation.withLock { $0 }?.cancel()
+    }
+
+    func perform(from source: URL, to destination: URL, sourceFD: Int32, destinationFD: Int32,
+                 admit: @escaping @Sendable () async throws -> Void,
+                 validate: @escaping @Sendable () throws -> Bool) async throws -> Outcome {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lane.async { [self] in
+                    let handle = Coordinator()
+                    let manager = handle.value
+                    coordinator.withLock { $0 = handle }
+                    defer { coordinator.withLock { $0 = nil } }
+                    guard !canceled.load(ordering: .acquiring) else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    var error: NSError?
+                    var result: Result<Outcome, Error>?
+                    manager.coordinate(writingItemAt: source, options: .forMoving,
+                                       writingItemAt: destination, options: [], error: &error) { from, to in
+                        result = Result {
+                            guard from.standardizedFileURL == source.standardizedFileURL,
+                                  to.standardizedFileURL == destination.standardizedFileURL else {
+                                throw ExportFailure.destination("The export location changed. Choose the folder again.")
+                            }
+                            let decision = Mutex<Result<Void, Error>?>(nil)
+                            let ready = DispatchSemaphore(value: 0)
+                            let task = Task {
+                                defer { ready.signal() }
+                                do {
+                                    try await admit()
+                                    decision.withLock { $0 = .success(()) }
+                                } catch { decision.withLock { $0 = .failure(error) } }
+                            }
+                            validation.withLock { $0 = task }
+                            if canceled.load(ordering: .acquiring) { task.cancel() }
+                            ready.wait()
+                            validation.withLock { $0 = nil }
+                            guard let admission = decision.withLock({ $0 }) else { throw ExportFailure.invalidState }
+                            try admission.get()
+                            guard !canceled.load(ordering: .acquiring) else { throw CancellationError() }
+                            guard try validate() else { return .retryMetadata }
+                            manager.item(at: from, willMoveTo: to)
+                            guard renameatx_np(sourceFD, source.lastPathComponent, destinationFD,
+                                               destination.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+                                let code = errno
+                                if [EXDEV, ENOTSUP, EPERM, EACCES].contains(code) { return .needsCopy }
+                                throw ExportFailure.destination("Cannot publish \(destination.lastPathComponent) without overwriting: \(String(cString: strerror(code)))")
+                            }
+                            manager.item(at: from, didMoveTo: to)
+                            return .published
+                        }
+                    }
+                    if let result { continuation.resume(with: result) }
+                    else if canceled.load(ordering: .acquiring) { continuation.resume(throwing: CancellationError()) }
+                    else { continuation.resume(throwing: error ?? CocoaError(.fileWriteUnknown) as NSError) }
+                }
+            }
+        } onCancel: { cancel() }
+    }
+
+    enum Outcome: Sendable { case published, retryMetadata, needsCopy }
+}
 
 /// All content here is newly generated output, never a source-reader entry point.
 final class ExportJobStorage {
+    enum Strategy: Sendable { case automatic, replacementCopy, folderCopy }
     var directory: URL { staging.directory }
-    private let staging: ExportEncoderStaging
+    let staging: ExportEncoderStaging
+    private let strategy: Strategy
     private let destination: URL
     private let descriptor: Int32
     private let identity: stat
     private var publication: ExportEncoderStaging?
 
-    init(request: ExportJobRequest, temporaryDirectory: URL) throws {
+    init(request: ExportJobRequest, temporaryDirectory: URL, strategy: Strategy,
+         retained: ExportEncoderStaging? = nil) throws {
+        self.strategy = strategy
         let destination = request.directory.standardizedFileURL
         guard destination == destination.resolvingSymlinksInPath(),
               try destination.resourceValues(forKeys: [.isDirectoryKey, .isAliasFileKey]).isDirectory == true,
@@ -54,13 +140,25 @@ final class ExportJobStorage {
                 }
             }
             // Copies can coexist with every local output, even when both folders share a volume.
-            if local.st_dev == original.st_dev {
-                try Self.checkCapacity(fd, bytes: localBudget + destinationBudget, location: "local and destination")
+            if let retained {
+                try retained.validateDirectory()
+                guard destination.path != retained.directory.path,
+                      !destination.path.hasPrefix(retained.directory.path + "/") else {
+                    throw ExportFailure.destination("Choose a folder outside the retained export.")
+                }
+                if retained.device != original.st_dev {
+                    try Self.checkCapacity(fd, bytes: destinationBudget, location: "destination")
+                }
+                staging = retained
             } else {
-                try Self.checkCapacity(temporary, bytes: localBudget, location: "local temporary")
-                try Self.checkCapacity(fd, bytes: destinationBudget, location: "destination")
+                if local.st_dev == original.st_dev {
+                    try Self.checkCapacity(fd, bytes: localBudget + destinationBudget, location: "local and destination")
+                } else {
+                    try Self.checkCapacity(temporary, bytes: localBudget, location: "local temporary")
+                    try Self.checkCapacity(fd, bytes: destinationBudget, location: "destination")
+                }
+                staging = try ExportEncoderStaging(parent: temporaryDirectory, prefix: ".ww-export-job-")
             }
-            staging = try ExportEncoderStaging(parent: temporaryDirectory, prefix: ".ww-export-job-")
         } catch {
             Darwin.close(fd)
             throw error
@@ -74,21 +172,29 @@ final class ExportJobStorage {
 
     func validateOwnership() throws { try staging.validateDirectory() }
 
-    private func validateDestination() throws {
-        var current = stat()
-        guard lstat(destination.path, &current) == 0,
-              current.st_dev == identity.st_dev, current.st_ino == identity.st_ino,
-              current.st_mode & S_IFMT == S_IFDIR else {
-            throw ExportFailure.destination("Destination folder moved or changed during export")
+    private func makePublicationDirectory() throws -> ExportEncoderStaging {
+        if strategy != .folderCopy {
+            let replacement: URL
+            do {
+                replacement = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                    appropriateFor: destination, create: true)
+            } catch let error as CocoaError where [.fileWriteNoPermission, .fileReadNoPermission,
+                                                    .featureUnsupported, .fileWriteUnsupportedScheme].contains(error.code) {
+                return try ExportEncoderStaging(parent: destination, prefix: ".ww-export-publish-")
+            }
+            let temporary = try ExportEncoderStaging(replacementDirectory: replacement)
+            if temporary.device == identity.st_dev { return temporary }
+            try temporary.cleanup()
         }
+        return try ExportEncoderStaging(parent: destination, prefix: ".ww-export-publish-")
     }
 
-    func publish(_ file: VerifiedExport, filename: String,
+    func publish(_ file: VerifiedExport, filename: String, move: ExportMove,
                  check: @Sendable () async throws -> Void,
-                 beforeCommit: @Sendable () async throws -> Void,
+                 beforeCommit: @escaping @Sendable () async throws -> Void,
+                 progress: @Sendable (Int64) async -> Void,
                  isolation: isolated (any Actor)? = #isolation) async throws -> URL {
         try validateOwnership()
-        try validateDestination()
         guard file.stagingURL.deletingLastPathComponent().deletingLastPathComponent() == directory else {
             throw ExportFailure.destination("Only this job's verified outputs may be published")
         }
@@ -101,12 +207,17 @@ final class ExportJobStorage {
         let source = openat(encoder, file.stagingURL.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard source >= 0 else { throw Self.failure("Open verified local output") }
         defer { Darwin.close(source) }
-        func validateSource() throws {
-            try validateOwnership()
+        let owned = staging.identityCheck
+        let folderFD = staging.descriptor
+        let encoderDevice = encoderIdentity.st_dev, encoderInode = encoderIdentity.st_ino
+        let finalURL = destination.appendingPathComponent(filename)
+        let destinationPath = destination.path, destinationInode = identity.st_ino, destinationDevice = identity.st_dev
+        @Sendable func validateSource() throws {
+            try owned()
             var folder = stat(), path = stat(), retained = stat()
-            guard fstatat(staging.descriptor, encoderName, &folder, AT_SYMLINK_NOFOLLOW) == 0,
-                  folder.st_mode & S_IFMT == S_IFDIR, folder.st_dev == encoderIdentity.st_dev,
-                  folder.st_ino == encoderIdentity.st_ino,
+            guard fstatat(folderFD, encoderName, &folder, AT_SYMLINK_NOFOLLOW) == 0,
+                  folder.st_mode & S_IFMT == S_IFDIR, folder.st_dev == encoderDevice,
+                  folder.st_ino == encoderInode,
                   fstatat(encoder, file.stagingURL.lastPathComponent, &path, AT_SYMLINK_NOFOLLOW) == 0,
                   fstat(source, &retained) == 0,
                   path.st_mode & S_IFMT == S_IFREG, path.st_nlink == 1, retained.st_nlink == 1,
@@ -114,12 +225,59 @@ final class ExportJobStorage {
                 throw ExportFailure.destination("Verified local output changed before publication")
             }
         }
-        try validateSource()
-        if publication == nil {
+        @Sendable func validateCommit() throws {
+            var directory = stat()
+            guard lstat(destinationPath, &directory) == 0, directory.st_dev == destinationDevice,
+                  directory.st_ino == destinationInode, directory.st_mode & S_IFMT == S_IFDIR else {
+                throw ExportFailure.destination("Destination folder moved or changed during export")
+            }
+            try validateSource()
+        }
+        try validateCommit()
+        if strategy == .automatic, file.witness.device == identity.st_dev, publication == nil {
+            let result = try await move.perform(from: file.stagingURL, to: finalURL, sourceFD: encoder,
+                                                destinationFD: descriptor, admit: beforeCommit) {
+                try validateCommit()
+                return true
+            }
+            if result == .published { return finalURL }
+            try validateCommit()
+            // A provider may forbid a move into its domain even on the same
+            // device. Another move from outside that domain would fail too.
             publication = try ExportEncoderStaging(parent: destination, prefix: ".ww-export-publish-")
         }
-        guard let publication else { throw ExportFailure.invalidState }
-        _ = try publication.create(filename)
+        if publication == nil {
+            publication = try makePublicationDirectory()
+        }
+        guard let firstStage = publication else { throw ExportFailure.invalidState }
+        func transfer(to stage: ExportEncoderStaging) async throws -> Bool {
+            try await copyAndCommit(file, source: source, to: finalURL, publication: stage, move: move,
+                                    validate: validateCommit, check: check, beforeCommit: beforeCommit, progress: progress)
+        }
+        if try await transfer(to: firstStage) { return finalURL }
+        if firstStage.directory.deletingLastPathComponent().standardizedFileURL.path != destination.path {
+            try firstStage.validateArtifacts(missingAllowed: true)
+            try firstStage.cleanup()
+            publication = nil
+            try await check()
+            try validateCommit()
+            let fallback = try ExportEncoderStaging(parent: destination, prefix: ".ww-export-publish-")
+            publication = fallback
+            if try await transfer(to: fallback) { return finalURL }
+        }
+        throw ExportFailure.destination("The destination does not support this move. Retry in another folder.")
+    }
+
+    private func copyAndCommit(_ file: VerifiedExport, source: Int32, to finalURL: URL,
+                               publication: ExportEncoderStaging, move: ExportMove,
+                               validate: @escaping @Sendable () throws -> Void,
+                               check: @Sendable () async throws -> Void,
+                               beforeCommit: @escaping @Sendable () async throws -> Void,
+                               progress: @Sendable (Int64) async -> Void,
+                               isolation: isolated (any Actor)? = #isolation) async throws -> Bool {
+        let filename = finalURL.lastPathComponent
+        try validate()
+        let copyURL = try publication.create(filename)
         let target = try publication.retainedArtifact(named: filename)
         func compareCopy(_ byteCount: Int64) async throws -> Bool {
             var buffer = [UInt8](repeating: 0, count: 262_144)
@@ -127,15 +285,15 @@ final class ExportJobStorage {
             var offset: Int64 = 0
             while offset < byteCount {
                 try await check()
-                try validateDestination()
-                try validateSource()
+                try validate()
                 try publication.validateDirectory()
                 let count = Int(min(Int64(buffer.count), byteCount - offset))
                 try Self.read(source, into: &buffer, count: count, offset: offset)
                 try Self.read(target.descriptor, into: &comparison, count: count, offset: offset)
                 guard buffer.prefix(count).elementsEqual(comparison.prefix(count)) else { return false }
-                try validateSource()
+                try validate()
                 offset += Int64(count)
+                if byteCount == file.byteCount { await progress(file.byteCount + offset) }
             }
             return true
         }
@@ -148,8 +306,7 @@ final class ExportJobStorage {
         var offset: Int64 = 0
         while offset < file.byteCount {
             try await check()
-            try validateDestination()
-            try validateSource()
+            try validate()
             try await validateTarget()
             let count = Int(min(Int64(buffer.count), file.byteCount - offset))
             try Self.read(source, into: &buffer, count: count, offset: offset)
@@ -166,7 +323,8 @@ final class ExportJobStorage {
                 try await target.checkpointDestinationCopy(in: publication.descriptor, expectedBytes: offset,
                                                            compare: compareCopy)
             }
-            try validateSource()
+            try validate()
+            await progress(offset)
         }
         try await validateTarget()
         guard fsync(target.descriptor) == 0 else { throw Self.failure("Synchronize destination export") }
@@ -174,17 +332,16 @@ final class ExportJobStorage {
         try await validateTarget(verifyBytes: true)
         for _ in 0..<3 {
             try await validateTarget()
-            try await beforeCommit()
-            try validateDestination()
-            try validateSource()
-            try publication.validateDirectory()
-            // Metadata revalidation may await; repeat source admission before a synchronous commit.
-            guard try target.destinationCopyIsCurrent(in: publication.descriptor) else { continue }
-            guard renameatx_np(publication.descriptor, filename, descriptor, filename, UInt32(RENAME_EXCL)) == 0 else {
-                throw Self.failure("Publish \(filename) without overwriting")
+            let checkDirectory = publication.identityCheck
+            let checkCopy = target.commitCheck(in: publication.descriptor)
+            let result = try await move.perform(from: copyURL, to: finalURL, sourceFD: publication.descriptor,
+                                                destinationFD: descriptor, admit: beforeCommit) {
+                try validate()
+                try checkDirectory()
+                return try checkCopy()
             }
-            // The rename is the per-file commit point. Never roll it back on later failure.
-            return destination.appendingPathComponent(filename)
+            if result == .published { return true }
+            if result == .needsCopy { return false }
         }
         throw ExportFailure.destination("Destination metadata kept changing before publication: \(filename). Its bytes were preserved.")
     }

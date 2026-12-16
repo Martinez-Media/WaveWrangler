@@ -84,7 +84,7 @@ struct ExportJobTests {
             try? FileManager.default.removeItem(at: temporary)
         }
         let request = try request(destination, frames: 0..<196_608)
-        let job = ExportJob(temporaryDirectory: temporary)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: .folderCopy)
         let once = TransferInterruption()
         let replacement = Data("external destination write".utf8)
         let result = try await job.run(request, isCurrent: {
@@ -130,7 +130,7 @@ struct ExportJobTests {
             try? FileManager.default.removeItem(at: temporary)
         }
         let request = try request(destination, frames: 0..<196_608)
-        let job = ExportJob(temporaryDirectory: temporary)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: .folderCopy)
         let once = TransferInterruption()
         let result = try await job.run(request, isCurrent: {
             guard point != .beforeCommit, await job.progress.phase == .publishing,
@@ -167,7 +167,7 @@ struct ExportJobTests {
             delivery("out.wav"), delivery("out.mp3", codec: .mp3(.constantBitrate(kbps: 128))),
             delivery("out.m4a", codec: .aacLC(bitrate: 128_000))
         ])
-        let job = ExportJob(temporaryDirectory: temporary)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: .folderCopy)
         let admissions = Counter()
         let result = try await job.run(request, isCurrent: { true }, validateSources: {
             guard await job.progress.phase == .publishing,
@@ -209,7 +209,7 @@ struct ExportJobTests {
             try? FileManager.default.removeItem(at: temporary)
         }
         let request = try request(destination, frames: 0..<196_608)
-        let job = ExportJob(temporaryDirectory: temporary)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: .folderCopy)
         let once = TransferInterruption()
         let replacement = Data("external destination write".utf8)
         let result = try await job.run(request, isCurrent: {
@@ -242,7 +242,7 @@ struct ExportJobTests {
             try? FileManager.default.removeItem(at: temporary)
         }
         let request = try request(destination, frames: 0..<196_608)
-        let job = ExportJob(temporaryDirectory: temporary)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: .folderCopy)
         let changes = Counter()
         let result = try await job.run(request, isCurrent: {
             guard await job.progress.phase == .publishing,
@@ -270,7 +270,7 @@ struct ExportJobTests {
             try? FileManager.default.removeItem(at: temporary)
         }
         let request = try request(destination, frames: 0..<4_800)
-        let job = ExportJob(temporaryDirectory: temporary)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: .folderCopy)
         let admissions = Counter()
         let result = try await job.run(request, isCurrent: { true }, validateSources: {
             guard await job.progress.phase == .publishing,
@@ -690,6 +690,109 @@ struct ExportJobTests {
         #expect(try Data(contentsOf: root.appendingPathComponent("second.wav")) == Data("external".utf8))
     }
 
+    @Test func folderFallbackPreservesForeignEntriesAndReportsCleanupFailure() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let job = ExportJob(temporaryDirectory: root, strategy: .folderCopy)
+        let request = try request(root, frames: 0..<4_800)
+        let result = try await job.run(request, isCurrent: { true }, validateSources: {
+            guard await job.progress.phase == .publishing, let file = try publicationOutput(root) else { return true }
+            try Data("foreign".utf8).write(to: file.deletingLastPathComponent().appendingPathComponent("foreign.txt"),
+                                           options: .withoutOverwriting)
+            return true
+        }, render: render(request))
+        #expect(result.problem?.kind == .cleanup && !result.cleanupErrors.isEmpty && result.published.count == 1)
+        let entry = try #require(try publicationOutput(root, name: "foreign.txt"))
+        #expect(try Data(contentsOf: entry) == Data("foreign".utf8))
+    }
+
+    @Test(arguments: [ExportJobStorage.Strategy.automatic, .replacementCopy, .folderCopy])
+    func verifiedHandoffPublishesOnlyCompleteFiles(strategy: ExportJobStorage.Strategy) async throws {
+        let destination = try directory(), temporary = try directory()
+        defer {
+            try? FileManager.default.removeItem(at: destination)
+            try? FileManager.default.removeItem(at: temporary)
+        }
+        let request = try request(destination, frames: 0..<96_000)
+        let job = ExportJob(temporaryDirectory: temporary, strategy: strategy)
+        let observations = PublicationObservations()
+        let result = try await job.run(request, isCurrent: { true }, validateSources: {
+            guard await job.progress.phase == .publishing else { return true }
+            if strategy != .folderCopy { #expect(try entries(destination).isEmpty) }
+            let parent = try intermediate(temporary).deletingLastPathComponent()
+            let folder = try #require(try FileManager.default.contentsOfDirectory(at: parent,
+                includingPropertiesForKeys: nil).first { $0.lastPathComponent.hasPrefix("ww-export-") })
+            var info = stat()
+            try #require(lstat(folder.appendingPathComponent("encoded.wav").path, &info) == 0)
+            await observations.record(inode: info.st_ino)
+            return true
+        }, render: render(request), progress: { value in await observations.record(value) })
+        try #require(result.succeeded, "\(result.problem?.message ?? "") \(result.cleanupErrors)")
+        var delivered = stat()
+        try #require(lstat(destination.appendingPathComponent("out.wav").path, &delivered) == 0)
+        let inode = try #require(await observations.inode)
+        #expect((inode == delivered.st_ino) == (strategy == .automatic))
+        #expect(try entries(temporary).isEmpty && entries(destination) == ["out.wav"])
+        let values = await observations.progress
+        for phase in [ExportJobPhase.verifying(delivery: 0), .publishing] {
+            let steps = values.filter { $0.phase == phase }
+            #expect(steps.first?.completedFrames == 0 && steps.last?.completedFrames == steps.last?.totalFrames)
+            if phase != .publishing || strategy != .automatic {
+                #expect(steps.contains { $0.completedFrames > 0 && $0.completedFrames < $0.totalFrames })
+            }
+        }
+    }
+
+    @Test(arguments: ["retry", "stale", "changed", "collision", "cancel"])
+    func retryUsesOnlyUnpublishedVerifiedFilesAndOriginalAdmission(scenario: String) async throws {
+        let root = try directory(), retry = try directory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: retry)
+        }
+        let request = try request(root, frames: 0..<8_000, deliveries: [delivery("first.wav"), delivery("second.wav")])
+        let job = ExportJob(temporaryDirectory: root)
+        let currency = Currency(), renders = Counter()
+        let renderer = render(request)
+        let result = try await job.run(request, isCurrent: { true }, validateSources: { await currency.current },
+            render: { sink in await renders.increment(); try await renderer(sink) }, progress: { value in
+                if value.phase == .publishing, value.completedFrames == 0 {
+                    do { try Data("foreign".utf8).write(to: root.appendingPathComponent("second.wav"), options: .withoutOverwriting) }
+                    catch { Issue.record(error) }
+                }
+            })
+        try #require(result.canRetryPublication && result.published.count == 1)
+        let retained = try #require(result.retainedDirectory)
+        let encoder = try #require(try FileManager.default.contentsOfDirectory(at: retained,
+            includingPropertiesForKeys: nil).first)
+        let file = encoder.appendingPathComponent("encoded.wav")
+        let original = try Data(contentsOf: file)
+        let target = retry.appendingPathComponent("second.wav")
+        if scenario == "stale" { await currency.invalidate() }
+        if scenario == "changed" { try Data("modified".utf8).write(to: file, options: .atomic) }
+        if scenario == "collision" { try Data("occupied".utf8).write(to: target) }
+        let retried = try await job.retryPublication(to: retry) { value in
+            if scenario == "cancel", value.phase == .publishing { await job.cancel() }
+        }
+        #expect(await renders.value == 1)
+        #expect(try Data(contentsOf: root.appendingPathComponent("second.wav")) == Data("foreign".utf8))
+        #expect(!FileManager.default.fileExists(atPath: retry.appendingPathComponent("first.wav").path))
+        if scenario == "retry" {
+            #expect(retried.succeeded && !retried.canRetryPublication && retried.published.count == 2)
+            #expect(try Data(contentsOf: target) == original)
+            #expect(!FileManager.default.fileExists(atPath: retained.path))
+            await #expect(throws: ExportFailure.invalidState) { try await job.retryPublication(to: retry) }
+        } else {
+            #expect(!retried.succeeded && retried.published == result.published)
+            #expect(try Data(contentsOf: file) == (scenario == "changed" ? Data("modified".utf8) : original))
+            if scenario == "collision" { #expect(try Data(contentsOf: target) == Data("occupied".utf8)) }
+            else { #expect(!FileManager.default.fileExists(atPath: target.path)) }
+            if scenario == "stale" { #expect(retried.problem?.kind == .stale && !retried.canRetryPublication) }
+            if scenario == "changed" { #expect(!retried.canRetryPublication) }
+            if scenario == "cancel" { #expect(retried.problem?.kind == .canceled && retried.canRetryPublication) }
+        }
+    }
+
     @Test func protectedSymlinkAndHardlinkDestinationsAreRefused() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -768,6 +871,13 @@ struct ExportJobTests {
         })
         #expect(result.succeeded)
     }
+}
+
+private actor PublicationObservations {
+    private(set) var inode: ino_t?
+    private(set) var progress: [ExportJobProgress] = []
+    func record(inode: ino_t) { self.inode = inode }
+    func record(_ value: ExportJobProgress) { progress.append(value) }
 }
 
 private actor Counter {

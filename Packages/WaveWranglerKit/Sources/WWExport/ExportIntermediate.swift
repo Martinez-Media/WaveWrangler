@@ -10,6 +10,7 @@ actor ExportIntermediate {
     private let directoryIdentity: stat
     private let artifact: ExportOwnedArtifact
     private let frames: Range<Int64>
+    private var interleaved: [Float] = []
     private var writtenBytes: Int64 = 0
     private(set) var writtenFrames: Int64 = 0
     private var finished = false
@@ -59,10 +60,11 @@ actor ExportIntermediate {
               stereo.allSatisfy({ $0.allSatisfy(\.isFinite) }) else {
             throw ExportFailure.invalidPCM("Production output must be finite, bounded, contiguous stereo within Episode Start/End")
         }
-        var interleaved = [Float](repeating: 0, count: stereo[0].count * 2)
+        interleaved.removeAll(keepingCapacity: true)
+        interleaved.reserveCapacity(stereo[0].count * 2)
         for frame in stereo[0].indices {
-            interleaved[frame * 2] = stereo[0][frame]
-            interleaved[frame * 2 + 1] = stereo[1][frame]
+            interleaved.append(stereo[0][frame])
+            interleaved.append(stereo[1][frame])
         }
         try interleaved.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { throw ExportFailure.invalidState }
@@ -90,6 +92,7 @@ actor ExportIntermediate {
         }
         try handle.synchronize()
         try validate()
+        interleaved = []
         finished = true
     }
 
@@ -114,18 +117,17 @@ actor ExportIntermediate {
                  sink: @Sendable ([Float]) async throws -> Void) async throws {
         guard finished else { throw ExportFailure.invalidState }
         try validate()
-        try handle.seek(toOffset: 0)
-        let reader = IntermediateConversionInput(handle: handle, channels: delivery.settings.channels,
-            validate: { try self.validate() })
         guard let inputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
                                              channels: AVAudioChannelCount(delivery.settings.channels), interleaved: false),
               let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                 sampleRate: Double(delivery.settings.sampleRate),
                 channels: AVAudioChannelCount(delivery.settings.channels), interleaved: false),
               let converter = AVAudioConverter(from: inputFormat, to: outputFormat),
+              let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 4_096),
               let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 16_384) else {
             throw ExportFailure.encoder("Cannot allocate the bounded delivery rate converter")
         }
+        let reader = IntermediateConversionInput(handle: handle, buffer: input, validate: { try self.validate() })
         converter.primeMethod = .none
         converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
         let expected = Int64((Double(writtenFrames) * Double(delivery.settings.sampleRate) / 48_000).rounded())
@@ -133,12 +135,21 @@ actor ExportIntermediate {
         var random = UInt64.random(in: 1...UInt64.max)
         var emptyTurns = 0
         let gain = pow(10, gainDB / 20)
+        let allowOverunity = measuring || delivery.settings.codec == .wave(.float32)
+        let ditherScale: Double?
+        if !measuring, delivery.dither == .tpdf, case .wave(let pcm) = delivery.settings.codec {
+            ditherScale = Double(1 << (pcm.rawValue - 1))
+        } else {
+            ditherScale = nil
+        }
+        var samples = [Float]()
+        samples.reserveCapacity(Int(output.frameCapacity) * delivery.settings.channels)
         while true {
             try Task.checkCancellation()
             try validate()
             var error: NSError?
             let status = converter.convert(to: output, error: &error) { count, status in
-                reader.next(count: count, format: inputFormat, status: status)
+                reader.next(count: count, status: status)
             }
             if let failure = reader.failure { throw failure }
             try validate()
@@ -146,26 +157,24 @@ actor ExportIntermediate {
             let count = min(Int64(output.frameLength), expected - delivered)
             if count > 0 {
                 guard let channels = output.floatChannelData else { throw ExportFailure.invalidState }
-                var samples = [Float](repeating: 0, count: Int(count) * delivery.settings.channels)
+                samples.removeAll(keepingCapacity: true)
                 for frame in 0..<Int(count) {
                     for channel in 0..<delivery.settings.channels {
                         var value = Float(Double(channels[channel][frame]) * gain)
-                        if !measuring, delivery.dither == .tpdf, case .wave(let pcm) = delivery.settings.codec {
+                        if let scale = ditherScale {
                             func uniform() -> Double {
                                 random ^= random << 13; random ^= random >> 7; random ^= random << 17
                                 return Double(random >> 11) / 9_007_199_254_740_992
                             }
-                            let scale = Double(1 << (pcm.rawValue - 1))
                             value = Float(((Double(value) * scale) + uniform() - uniform()).rounded() / scale)
                             guard value >= -1, Double(value) <= 1 - 1 / scale else {
                                 throw ExportFailure.invalidPCM("TPDF quantization needs more headroom. Reduce the production mix level.")
                             }
                         }
-                        guard value.isFinite,
-                              measuring || delivery.settings.codec == .wave(.float32) || abs(value) <= 1 else {
+                        guard value.isFinite, allowOverunity || abs(value) <= 1 else {
                             throw ExportFailure.invalidPCM("Delivery exceeds full scale after conversion. Reduce the production mix level or choose Float32 WAV; no clipping or gain adjustment was applied.")
                         }
-                        samples[frame * delivery.settings.channels + channel] = value
+                        samples.append(value)
                     }
                 }
                 try await sink(samples)
@@ -187,35 +196,49 @@ actor ExportIntermediate {
 
 private final class IntermediateConversionInput {
     let handle: FileHandle
-    let channels: Int
+    let buffer: AVAudioPCMBuffer
+    private var interleaved: [Float]
     var failure: (any Error)?
     var readFrames: Int64 = 0
     let validate: () throws -> Void
-    init(handle: FileHandle, channels: Int, validate: @escaping () throws -> Void) {
-        self.handle = handle; self.channels = channels; self.validate = validate
+    init(handle: FileHandle, buffer: AVAudioPCMBuffer, validate: @escaping () throws -> Void) {
+        self.handle = handle
+        self.buffer = buffer
+        self.validate = validate
+        interleaved = [Float](repeating: 0, count: Int(buffer.frameCapacity) * 2)
     }
 
-    func next(count: AVAudioPacketCount, format: AVAudioFormat,
+    func next(count: AVAudioPacketCount,
               status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
         do {
-            try validate()
-            let frames = min(Int(count), 4_096)
+            let frames = min(Int(count), Int(buffer.frameCapacity))
             guard frames > 0 else { throw ExportFailure.invalidPCM("Converter requested an empty input block") }
-            let data = try handle.read(upToCount: frames * 8) ?? Data()
-            try validate()
-            guard data.count % 8 == 0 else { throw ExportFailure.invalidPCM("Truncated private intermediate") }
-            if data.isEmpty { status.pointee = .endOfStream; return nil }
-            let length = data.count / 8
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(length)),
-                  let output = buffer.floatChannelData else { throw ExportFailure.invalidState }
-            buffer.frameLength = AVAudioFrameCount(length)
-            data.withUnsafeBytes { bytes in
-                for frame in 0..<length {
-                    let left = bytes.loadUnaligned(fromByteOffset: frame * 8, as: Float.self)
-                    let right = bytes.loadUnaligned(fromByteOffset: frame * 8 + 4, as: Float.self)
-                    if channels == 1 { output[0][frame] = left * 0.5 + right * 0.5 }
-                    else { output[0][frame] = left; output[1][frame] = right }
+            let bytesPerFrame = 2 * MemoryLayout<Float>.stride
+            var bytes: Int
+            repeat {
+                try Task.checkCancellation()
+                try validate()
+                bytes = interleaved.withUnsafeMutableBytes {
+                    pread(handle.fileDescriptor, $0.baseAddress!, frames * bytesPerFrame,
+                          off_t(readFrames * Int64(bytesPerFrame)))
                 }
+                let code = errno
+                try validate()
+                if bytes < 0, code != EINTR {
+                    throw ExportFailure.destination("Read private production intermediate: \(String(cString: strerror(code)))")
+                }
+            } while bytes < 0
+            guard bytes % bytesPerFrame == 0 else { throw ExportFailure.invalidPCM("Truncated private intermediate") }
+            if bytes == 0 { status.pointee = .endOfStream; return nil }
+            let length = bytes / bytesPerFrame
+            guard let output = buffer.floatChannelData else { throw ExportFailure.invalidState }
+            buffer.frameLength = AVAudioFrameCount(length)
+            let mono = buffer.format.channelCount == 1
+            for frame in 0..<length {
+                let left = interleaved[frame * 2]
+                let right = interleaved[frame * 2 + 1]
+                if mono { output[0][frame] = left * 0.5 + right * 0.5 }
+                else { output[0][frame] = left; output[1][frame] = right }
             }
             readFrames += Int64(length)
             status.pointee = .haveData

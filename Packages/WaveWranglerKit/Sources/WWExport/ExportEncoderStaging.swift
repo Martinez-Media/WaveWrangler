@@ -10,6 +10,25 @@ final class ExportEncoderStaging {
     private var artifacts: [String: ExportOwnedArtifact] = [:]
     private var removed = false
 
+    /// Foundation creates a unique directory for this request, not a shared temporary root.
+    init(replacementDirectory url: URL) throws {
+        let parent = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw Self.failure("Open replacement directory parent") }
+        let fd = openat(parent, url.lastPathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        var identity = stat()
+        guard fd >= 0, fstat(fd, &identity) == 0, identity.st_uid == geteuid(), fchmod(fd, 0o700) == 0 else {
+            if fd >= 0 { Darwin.close(fd) }
+            Darwin.close(parent)
+            throw ExportFailure.destination("Cannot establish a private replacement directory at \(url.path)")
+        }
+        self.parent = parent
+        descriptor = fd
+        self.identity = identity
+        directory = url
+    }
+
+    var device: dev_t { identity.st_dev }
+
     init(parent directory: URL, prefix: String = "ww-export-") throws {
         let parent = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard parent >= 0 else { throw Self.failure("Open encoder staging parent") }
@@ -63,6 +82,12 @@ final class ExportEncoderStaging {
         let fd = openat(descriptor, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw Self.failure("Open completed metadata remux") }
         try record(name, descriptor: fd)
+        // AVFoundation may create a 0644 file. A direct rename must preserve
+        // the same private mode as a newly created destination copy.
+        let remux = try retainedArtifact(named: name)
+        try remux.validate(in: descriptor)
+        guard fchmod(fd, 0o600) == 0 else { throw Self.failure("Set private remux permissions") }
+        try remux.checkpoint(in: descriptor)
     }
 
     private func record(_ name: String, descriptor fd: Int32) throws {
@@ -121,15 +146,19 @@ final class ExportEncoderStaging {
         try report(errors)
     }
 
-    func validateDirectory() throws {
-        var current = stat()
-        var path = stat()
-        guard fstatat(parent, directory.lastPathComponent, &current, AT_SYMLINK_NOFOLLOW) == 0,
-              lstat(directory.path, &path) == 0,
-              current.st_mode & S_IFMT == S_IFDIR,
-              current.st_dev == identity.st_dev, current.st_ino == identity.st_ino,
-              path.st_dev == identity.st_dev, path.st_ino == identity.st_ino else {
-            throw ExportFailure.destination("Encoder staging changed; it was not followed or removed")
+    func validateDirectory() throws { try identityCheck() }
+
+    var identityCheck: @Sendable () throws -> Void {
+        { [parent, directory, device = identity.st_dev, inode = identity.st_ino] in
+            var current = stat()
+            var path = stat()
+            guard fstatat(parent, directory.lastPathComponent, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  lstat(directory.path, &path) == 0,
+                  current.st_mode & S_IFMT == S_IFDIR,
+                  current.st_dev == device, current.st_ino == inode,
+                  path.st_dev == device, path.st_ino == inode else {
+                throw ExportFailure.destination("Encoder staging changed; it was not followed or removed")
+            }
         }
     }
 

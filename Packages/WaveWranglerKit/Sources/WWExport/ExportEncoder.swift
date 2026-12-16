@@ -132,7 +132,8 @@ public actor ExportEncoder {
         try await finish(check: {})
     }
 
-    func finish(check: @escaping @Sendable () async throws -> Void) async throws -> VerifiedExport {
+    func finish(progress: @Sendable (Int64) async -> Void = { _ in },
+                check: @escaping @Sendable () async throws -> Void) async throws -> VerifiedExport {
         guard state == .encoding else { throw ExportFailure.invalidState }
         state = .finishing
         do {
@@ -171,7 +172,7 @@ public actor ExportEncoder {
             try file.synchronize()
             try file.close()
             let result = try await ExportVerifier.verify(url: verifiedURL, settings: settings,
-                                                        expectedFrames: frames, check: check)
+                                                        expectedFrames: frames, progress: progress, check: check)
             try staging.validateArtifacts()
             try Task.checkCancellation()
             guard state == .finishing else { throw CancellationError() }

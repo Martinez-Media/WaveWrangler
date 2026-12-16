@@ -275,7 +275,8 @@ struct EpisodeExportInterfaceHostedTests {
             }
         }
 
-        @Test func realPartialPublicationPreservesForeignFilesAndReportsCleanupFailure() async throws {
+        @Test(arguments: [false, true])
+        func partialPublicationRetriesOnlyMissingFilesUnlessTheDocumentChanged(edit: Bool) async throws {
             let f = try await ready()
             defer { f.close() }
             let folder = f.folder.appendingPathComponent("partial-publication")
@@ -289,33 +290,45 @@ struct EpisodeExportInterfaceHostedTests {
                           FileManager.default.fileExists(atPath: folder.appendingPathComponent("Partial.wav").path),
                           !FileManager.default.fileExists(atPath: collision.path) else { return }
                     try foreignBytes.write(to: collision, options: .withoutOverwriting)
-                    let stage = try #require(FileManager.default.contentsOfDirectory(
-                        at: folder, includingPropertiesForKeys: nil).first {
-                            $0.lastPathComponent.hasPrefix(".ww-export-publish-")
-                        })
-                    try foreignBytes.write(to: stage.appendingPathComponent("foreign.txt"), options: .withoutOverwriting)
                 }
             }
             let result = try await service.run(episode: f.model.episodeID, runtime: f.runtime,
                 userSelectedDirectory: folder, deliveries: selections(f, prefix: "Partial", normalization: .off))
             await f.runtime.setProductionValidationHookForTesting(nil)
             #expect(!result.succeeded && result.problem?.kind == .destination)
-            #expect(!result.cleanupErrors.isEmpty && !service.isRunning)
+            #expect(result.cleanupErrors.isEmpty && result.canRetryPublication && !service.isRunning)
             let retained = try #require(result.retainedDirectory)
             defer {
-                do { try FileManager.default.removeItem(at: retained) }
-                catch { Issue.record(error) }
+                if FileManager.default.fileExists(atPath: retained.path) {
+                    do { try FileManager.default.removeItem(at: retained) }
+                    catch { Issue.record(error) }
+                }
             }
             #expect(result.published.map(\.url.lastPathComponent) == ["Partial.wav"])
             let decoded = try decode(folder.appendingPathComponent("Partial.wav"))
             #expect(decoded[0].count == 288_003)
             #expect(try Data(contentsOf: collision) == foreignBytes)
             #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("Partial.m4a").path))
-            let stage = try #require(FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: nil).first {
-                    $0.lastPathComponent.hasPrefix(".ww-export-publish-")
+            let retry = f.folder.appendingPathComponent("retry")
+            try FileManager.default.createDirectory(at: retry, withIntermediateDirectories: false)
+            if edit {
+                try #require(f.document.store.apply("Edit after export") { model throws(DomainError) in
+                    try model.renamingShow(to: "Different show title")
                 })
-            #expect(try Data(contentsOf: stage.appendingPathComponent("foreign.txt")) == foreignBytes)
+            }
+            let before = await f.runtime.productionRecipeConstructionCount
+            let retried = try await service.retryPublication(to: retry)
+            let after = await f.runtime.productionRecipeConstructionCount
+            #expect(before == after)
+            let names = try FileManager.default.contentsOfDirectory(atPath: retry.path).sorted()
+            if edit {
+                #expect(retried.problem?.kind == .stale && names.isEmpty && retried.published == result.published)
+            } else {
+                #expect(retried.succeeded && retried.published.count == 3)
+                #expect(names == ["Partial.m4a", "Partial.mp3"])
+                #expect(!FileManager.default.fileExists(atPath: retained.path))
+            }
+            #expect(try Data(contentsOf: collision) == foreignBytes)
             let saved = try EpisodeExportPreferenceStore(defaults: PersistenceEnvironment.preferences,
                 show: f.document.store.residentModel.show.id).load()
             #expect(saved == nil)

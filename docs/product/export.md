@@ -82,8 +82,10 @@ folder for a subsequent export.
 WaveWrangler renders the production mix once into its private local temporary
 storage, then creates and verifies every selected format there. Allow local disk
 space for the uncompressed mix and encoded files, in addition to destination
-space. Only completed, verified files are copied to the selected folder; each
-copy is checked before its final filename appears.
+space. When possible, WaveWrangler moves each finished file directly into
+place, so a sync service sees only the complete file. Across drives it first
+tries a temporary folder on the destination drive. If necessary it stages
+the copy in the selected folder. It checks every copied byte before publishing.
 Rendering uses independent effects in offline mode, larger processing blocks
 where supported, and bounded preparation of the next audio window. It is not
 paced to playback, but source preparation and effect complexity still affect
@@ -101,8 +103,11 @@ before distribution.
 If destination transfer fails, the error shows a local temporary recovery folder
 when verified files could be retained. These are not published deliveries and
 temporary storage is not permanent: inspect and reverify them before use.
-Already published files remain at the selected destination. To retry a partial
-export, select only the missing formats. If a synced folder keeps changing the
-copy during export, choose a local folder outside the sync service.
+While the result sheet is open, **Retry Unpublished Files** tries the same
+folder without rendering or encoding again. **Retry in Another Folder…**
+lets you choose a local folder outside a sync service. Previously published
+files stay in their original folder. WaveWrangler rechecks the show, source
+access and retained files before publishing. Closing the sheet ends this retry
+option. If retry is unavailable, start a new export with only the missing formats.
 
 [User guide](README.md)

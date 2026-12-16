@@ -77,7 +77,8 @@ revision on every render/conversion/decode/transfer block. Store revisions are
 invalidation witnesses, not grants: memory stores change an opaque token on
 mutation; file stores inspect permission-file identity, size and change times
 without loading JSON. An equal-byte revoke/restore still invalidates the job.
-When the shared store changes, compare only the frozen recipe's access snapshots
+Reuse the frozen production projection when building the offline recipe, never
+a playback session. When the shared store changes, batch the frozen recipe's access snapshots
 and recheck the revision across that read; unchanged relevant snapshots permit
 an unrelated show's mutation without reloading records on subsequent blocks.
 Full source/admission validation runs at phase boundaries and immediately before
@@ -107,10 +108,12 @@ disk space for local PCM, all outputs, remux overhead and destination copies.
 Check both volumes separately, or their combined budget on a shared volume.
 No overwrite is allowed.
 Full decode verification of **all** deliveries precedes publication of any.
-Copy each verified local delivery into a private destination-volume directory
-in bounded 256 KiB blocks, synchronize it, then compare every byte with the
-unchanged verified local output. This works across volumes without assuming an
-atomic move. Recheck retained descriptors, change witnesses and currency
+On the same volume, move the verified file itself with an exclusive rename.
+Across volumes, request a private `itemReplacementDirectory` on the target
+volume. If unavailable or a provider refuses cross-domain moves, use private
+folder staging. Never fall back on a collision, changed identity or uncertain
+commit. Copy in bounded 256 KiB blocks, synchronize, then compare every byte
+with the unchanged verified local output. Recheck descriptors and currency
 throughout the transfer. Only destination copies may reconcile a change to
 ctime or mtime: the retained and named files must still have the same identity,
 expected size, regular-file type and single link. If timestamps change between
@@ -122,12 +125,25 @@ continuously changing metadata or differing bytes fail and preserve the copy.
 PCM, local encoders and cleanup retain strict change witnesses. Revalidate sources
 after any comparison and immediately before the synchronous publication commit;
 metadata changes across that admission boundary also have a three-attempt limit.
-Each destination-local `renameatx_np(RENAME_EXCL)` is a commit point, not an
+Coordinate each move with `NSFileCoordinator` on a blocking queue, not the
+main actor. After the accessor is granted, join the job's final async admission
+inside that accessor and check the names and retained descriptors synchronously.
+Cancellation interrupts coordination and admission; keep the scope and all
+descriptors alive until the accessor returns. Each `renameatx_np(RENAME_EXCL)` is a commit point, not an
 unsafe replace/rollback. Keep actual published receipts if a later commit fails.
-On destination/publication failure, retain still-owned, fully verified local
-encoder outputs and report their directory. Remove the PCM intermediate; do not
-present retained files as published receipts or automatically retry them.
-Changed local artifacts instead retain the existing explicit cleanup refusal.
+On a destination failure, retain only unpublished, still-owned verified
+outputs and report their directory. Remove the PCM intermediate. Explicit
+retry in the same sheet accepts a newly selected folder or the original one,
+repeats the capture barrier, destination preflight, original generation/access
+checks and strict local witness validation, and publishes only pending files.
+Keep cumulative receipts and cleanup errors. Never rediscover arbitrary
+temporary files or silently adopt modified artifacts. Closing the sheet ends
+retry ownership without deleting recovery files.
+
+Progress observers receive phase transitions, initial progress and completion;
+intermediate updates are throttled to 100 ms. Verification counts decoded
+frames. Publication weights files by input frames, splitting copy and comparison
+equally for fallback transfers and completing each file only at commit.
 
 Folder scope covers cleanup. Staging/destination identities are checked around
 publication; replaced artifacts remain for inspection with errors.
@@ -175,7 +191,10 @@ Shorter-than-400-ms or ungated programs have no integrated loudness.
 Silence is not a successful target result or a reason to amplify noise.
 
 True peak uses 4x polyphase reconstruction with 64 input taps/phase, including
-raw samples and zero-extension/flush at edges. It is not sample peak or a
+raw samples and zero-extension/flush at edges. Maintain history even when a
+conservative absolute coefficient bound proves a window cannot raise the peak.
+Verification meters planar decoder buffers directly; conversion reuses bounded
+scratch across blocks. It is not sample peak or a
 certified broadcast-meter claim. Smooth calibration tolerance is 0.15 dB;
 abrupt-edge/burst tolerance is 0.7 dB. Reserve 0.7 dB below requested ceiling
 plus 0.05 dB on the first encode.
