@@ -51,7 +51,10 @@ but other players may clip them.
 **Podcast** targets -16 LUFS for stereo or -19 LUFS for mono with a -1 dBTP
 ceiling. **Custom** lets you enter target LUFS and ceiling dBTP.
 Normalization applies fixed gain, not limiting or compression. Peaks or the
-+24 dB boost cap can prevent reaching the target; inspect the result/report.
++24 dB boost cap can prevent reaching the target. WaveWrangler measures the
+decoded delivery and can correct a codec level shift from the original mix,
+not from another compressed file. The report shows the final measured level,
+gain and whether it reached the target within 0.2 LU.
 This differs from per-recording [Auto Input Gain](mixer.md#auto-input-gain).
 
 ## Publication information and artwork

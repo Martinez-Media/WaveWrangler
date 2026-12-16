@@ -177,7 +177,8 @@ enum EpisodeExportWording {
         let requested = report.requestedTargetLUFS.map { String(format: "; requested %.1f LUFS", $0) } ?? ""
         let ceiling = report.ceilingDBTP.map { String(format: "; ceiling %.1f dBTP", $0) } ?? ""
         return "\(level); \(peak)\n\(status)\(requested)\(ceiling)"
-            + String(format: "; gain %+.2f dB; correction %.2f dB (%d passes)",
-                     report.appliedGainDB, report.correctiveAttenuationDB, report.correctionPasses)
+            + String(format: "; gain %+.2f dB", report.appliedGainDB)
+            + (report.correctionPasses == 0 ? "" : String(format: "; net correction %+.2f dB (%d %@)",
+                report.correctionGainDB, report.correctionPasses, report.correctionPasses == 1 ? "pass" : "passes"))
     }
 }

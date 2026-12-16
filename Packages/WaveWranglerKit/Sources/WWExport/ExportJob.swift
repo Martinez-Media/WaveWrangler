@@ -197,8 +197,7 @@ public actor ExportJob {
                 let expected = Int64((Double(request.productionFrames.count64)
                     * Double(delivery.settings.sampleRate) / 48_000).rounded())
                 let targets = try delivery.normalization.targets(channels: delivery.settings.channels)
-                var gainDB = 0.0
-                var initialStatus = ExportLoudnessReport.TargetStatus.off
+                var plan: ExportGainPlan?
                 if let targets {
                     await update(.measuring(delivery: index), total: expected, notify: notify)
                     try await check(isCurrent, sources: validateSources)
@@ -210,20 +209,12 @@ public actor ExportJob {
                         await deliveryProgress(Int64(samples.count / delivery.settings.channels), notify: notify)
                     }
                     guard deliveryFrames == expected else { throw ExportFailure.verification("Incomplete loudness pass") }
-                    let measured = await meter.finish()
-                    let desired = measured.integratedLUFS.map { targets.loudness - $0 } ?? 0
-                    let peakGain = measured.truePeakDBTP.map {
-                        targets.ceiling - ExportLoudnessMeter.ceilingReserveDB - $0 - 0.05
-                    } ?? 0
-                    gainDB = min(desired, ExportNormalization.maximumBoostDB, peakGain)
-                    if measured.integratedLUFS == nil { initialStatus = .unmeasurable }
-                    else if gainDB < desired - 0.1 {
-                        initialStatus = peakGain < min(desired, ExportNormalization.maximumBoostDB)
-                            ? .peakLimited : .boostLimited
-                    } else { initialStatus = .achieved }
+                    plan = ExportGainPlan(target: targets.loudness, ceiling: targets.ceiling, measured: await meter.finish())
                 }
-                let originalGainDB = gainDB
+                var gainDB = plan?.initialGain ?? 0
                 var correctionPasses = 0
+                var peakConstrained = false
+                var prior: (file: VerifiedExport, encoder: ExportEncoder, gain: Double, error: Double)?
                 while true {
                     deliveryFrames = 0
                     if correctionPasses == 0 {
@@ -250,28 +241,46 @@ public actor ExportJob {
                     activeEncoder = nil
                     await advance(expected, notify: notify)
                     try await check(isCurrent, sources: validateSources)
-                    if let targets, let peak = file.loudness.truePeakDBTP,
-                       peak > targets.ceiling - ExportLoudnessMeter.ceilingReserveDB {
+                    var selected = file
+                    var owner = encoder
+                    if let plan, let prior {
+                        // A level correction is optional. Keep the safe original
+                        // if the new encode clips, gates out or moves farther away.
+                        try owned.validateOwnership()
+                        if let peak = file.loudness.truePeakDBTP, peak <= plan.peakLimit,
+                           let actual = file.loudness.integratedLUFS, abs(plan.target - actual) < prior.error {
+                            try await prior.encoder.cancel()
+                        } else {
+                            peakConstrained = peakConstrained || (file.loudness.truePeakDBTP.map { $0 > plan.peakLimit } == true)
+                            try await encoder.cancel()
+                            try await prior.encoder.validateFinishedOutput()
+                            selected = prior.file
+                            owner = prior.encoder
+                            gainDB = prior.gain
+                        }
+                    } else if let plan, let peak = file.loudness.truePeakDBTP, peak > plan.peakLimit {
                         guard correctionPasses < 3 else {
                             throw ExportFailure.verification("Decoded true peak cannot satisfy the ceiling and reconstruction safety reserve after three corrective re-encodes")
                         }
-                        gainDB -= peak - (targets.ceiling - ExportLoudnessMeter.ceilingReserveDB) + 0.1
+                        gainDB -= peak - plan.peakLimit + 0.1
+                        peakConstrained = true
                         correctionPasses += 1
                         try owned.validateOwnership()
                         try await encoder.cancel()
                         continue
+                    } else if let plan, correctionPasses == 0, let actual = file.loudness.integratedLUFS,
+                              let adjusted = plan.correction(for: file.loudness, gain: gainDB) {
+                        prior = (file, encoder, gainDB, abs(plan.target - actual))
+                        gainDB = adjusted
+                        correctionPasses += 1
+                        continue
                     }
-                    var status = initialStatus
-                    if targets != nil, file.loudness.integratedLUFS == nil { status = .unmeasurable }
-                    else if let targets, initialStatus == .achieved,
-                            let actual = file.loudness.integratedLUFS, abs(actual - targets.loudness) > 0.2 {
-                        status = correctionPasses > 0 ? .peakLimited : .targetMissed
-                    }
-                    let report = ExportLoudnessReport(measurement: file.loudness,
+                    let status = plan?.status(for: selected.loudness, gain: gainDB, peakConstrained: peakConstrained) ?? .off
+                    let report = ExportLoudnessReport(measurement: selected.loudness,
                         requestedTargetLUFS: targets?.loudness, ceilingDBTP: targets?.ceiling,
-                        appliedGainDB: gainDB, correctiveAttenuationDB: originalGainDB - gainDB,
+                        appliedGainDB: gainDB, correctionGainDB: gainDB - (plan?.initialGain ?? 0),
                         correctionPasses: correctionPasses, targetStatus: status)
-                    pending.append(.init(delivery: delivery, file: file, report: report, encoder: encoder))
+                    pending.append(.init(delivery: delivery, file: selected, report: report, encoder: owner))
                     break
                 }
             }

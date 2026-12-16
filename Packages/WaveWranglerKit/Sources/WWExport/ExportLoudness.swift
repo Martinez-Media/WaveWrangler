@@ -38,9 +38,52 @@ public struct ExportLoudnessReport: Sendable, Equatable {
     public let requestedTargetLUFS: Double?
     public let ceilingDBTP: Double?
     public let appliedGainDB: Double
-    public let correctiveAttenuationDB: Double
+    /// Signed adjustment from the first encode to the selected delivery.
+    public let correctionGainDB: Double
+    public var correctiveAttenuationDB: Double { max(0, -correctionGainDB) }
     public let correctionPasses: Int
     public let targetStatus: TargetStatus
+}
+
+/// The decoded file determines success. A lossy codec can shift integrated
+/// loudness even when the pre-encode gain was exact.
+struct ExportGainPlan {
+    let target: Double
+    let peakLimit: Double
+    let initialGain: Double
+    private let inputLimit: Double
+    private let measurable: Bool
+    private static let tolerance = 0.2
+
+    init(target: Double, ceiling: Double, measured: ExportLoudnessMeasurement) {
+        self.target = target
+        peakLimit = ceiling - ExportLoudnessMeter.ceilingReserveDB
+        measurable = measured.integratedLUFS != nil
+        inputLimit = measured.truePeakDBTP.map { ceiling - ExportLoudnessMeter.ceilingReserveDB - $0 - 0.05 } ?? 0
+        initialGain = min(measured.integratedLUFS.map { target - $0 } ?? 0,
+                          ExportNormalization.maximumBoostDB, inputLimit)
+    }
+
+    func correction(for decoded: ExportLoudnessMeasurement, gain: Double) -> Double? {
+        guard measurable, let actual = decoded.integratedLUFS, let peak = decoded.truePeakDBTP,
+              abs(actual - target) > Self.tolerance else { return nil }
+        let change = target - actual
+        if change < 0 { return gain + max(-1, change) }
+        let increase = min(change, 1, inputLimit - gain, ExportNormalization.maximumBoostDB - gain,
+                           peakLimit - peak - 0.05)
+        return increase > 0.01 ? gain + increase : nil
+    }
+
+    func status(for decoded: ExportLoudnessMeasurement, gain: Double,
+                peakConstrained: Bool) -> ExportLoudnessReport.TargetStatus {
+        guard measurable, let actual = decoded.integratedLUFS else { return .unmeasurable }
+        guard abs(actual - target) > Self.tolerance else { return .achieved }
+        guard actual < target else { return .targetMissed }
+        if gain >= ExportNormalization.maximumBoostDB { return .boostLimited }
+        if peakConstrained || inputLimit - gain <= 0.01
+            || decoded.truePeakDBTP.map({ peakLimit - $0 <= 0.06 }) == true { return .peakLimited }
+        return .targetMissed
+    }
 }
 
 actor ExportLoudnessAccumulator {

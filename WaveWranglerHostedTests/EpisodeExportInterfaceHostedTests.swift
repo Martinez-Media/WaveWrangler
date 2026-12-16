@@ -176,7 +176,7 @@ struct EpisodeExportInterfaceHostedTests {
                 let peak = try #require(receipt.loudness.measurement.truePeakDBTP)
                 let loudness = try #require(receipt.loudness.measurement.integratedLUFS)
                 #expect(peak <= -1 && receipt.loudness.requestedTargetLUFS == -16)
-                #expect(receipt.loudness.targetStatus != .off && receipt.loudness.targetStatus != .unmeasurable)
+                #expect(abs(loudness + 16) <= 0.2 && receipt.loudness.targetStatus == .achieved)
                 print("EXPORT_PRODUCTION \(receipt.url.lastPathComponent) input=\(receipt.inputFrames) decoded=\(receipt.decodedFrames) LUFS=\(loudness) dBTP=\(peak) status=\(receipt.loudness.targetStatus)")
                 Attachment.record(try Data(contentsOf: receipt.url), named: receipt.url.lastPathComponent)
             }

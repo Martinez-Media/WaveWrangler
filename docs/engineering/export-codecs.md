@@ -209,9 +209,15 @@ Measure the fully decoded result. Peak overshoot triggers attenuation by the
 excess plus 0.1 dB and a fresh encode from the same intermediate, at most three
 corrective re-encodes. Ownership/currency/cancellation checks remain on every
 pass and attempt disposal. Failure to meet the bound fails before publication.
+If the initial decode is peak-safe but misses integrated loudness by more
+than 0.2 LU, try one gain correction of at most 1 dB from the original
+intermediate. Respect both input and decoded peak headroom and the total
+boost cap. Keep the first verified encode until a closer, peak-safe result
+is available. Never boost again after peak correction. Preflight reserves
+space for the extra concurrent candidate during a tagged AAC remux.
 
 Reports include actual measurement, requested target/ceiling, applied gain,
-corrective attenuation/passes and honest status: `off`, `achieved` (within
+signed net correction/passes and honest status: `off`, `achieved` (within
 0.2 LU), `peakLimited`, `boostLimited`, `unmeasurable` or `targetMissed`.
 Codec level changes are not automatically blamed on peak headroom.
 Keep encoder-input and decoded counts; lossy padding is not exact duration.

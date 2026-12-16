@@ -128,10 +128,16 @@ final class ExportJobStorage {
             let frames = request.productionFrames.count64
             var localBudget = frames * 8 + 64 * 1_024 * 1_024
             var destinationBudget: Int64 = 0
+            var correctionBudget: Int64 = 0
             for delivery in request.deliveries {
                 let outputFrames = Int64(ceil(Double(frames) * Double(delivery.settings.sampleRate) / 48_000))
                 let bytes = outputFrames * Int64(delivery.settings.channels * 4) + 32 * 1_024 * 1_024
+                // A corrected AAC remux may coexist with the first verified
+                // candidate and the untagged corrective encode.
                 localBudget += bytes * 2
+                if case .aacLC = delivery.settings.codec, delivery.normalization != .off, delivery.metadata != .init() {
+                    correctionBudget = max(correctionBudget, bytes)
+                }
                 destinationBudget += bytes
                 if case .wave(let encoding) = delivery.settings.codec,
                    outputFrames * Int64(delivery.settings.channels * (encoding.rawValue / 8))
@@ -139,6 +145,7 @@ final class ExportJobStorage {
                     throw ExportFailure.destination("Requested WAV exceeds RIFF's 4 GiB limit. Choose a compressed format.")
                 }
             }
+            localBudget += correctionBudget
             // Copies can coexist with every local output, even when both folders share a volume.
             if let retained {
                 try retained.validateDirectory()

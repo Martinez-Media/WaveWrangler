@@ -215,18 +215,18 @@ struct ExportLoudnessTests {
             let target = file.settings.channels == 1 ? -19.0 : -16
             let actual = try #require(file.loudness.measurement.integratedLUFS)
             #expect(try #require(file.loudness.measurement.truePeakDBTP) <= -1)
-            if case .mp3 = file.settings.codec {
-                #expect(abs(actual - target) <= 0.55)
-                #expect(file.loudness.targetStatus == (abs(actual - target) <= 0.2 ? .achieved : .targetMissed))
-            } else {
-                #expect(abs(actual - target) <= 0.2)
-                #expect(file.loudness.targetStatus == .achieved)
+            print("NORMALIZED \(file.url.lastPathComponent) target=\(target) actual=\(actual) gain=\(file.loudness.appliedGainDB) passes=\(file.loudness.correctionPasses)")
+            #expect(abs(actual - target) <= 0.2)
+            #expect(file.loudness.targetStatus == .achieved)
+            if case .wave = file.settings.codec {
+                #expect(abs(file.loudness.appliedGainDB - 4) < 0.1)
+                #expect(file.loudness.correctionPasses == 0)
             }
-            #expect(abs(file.loudness.appliedGainDB - 4) < 0.1)
             #expect(file.inputFrames == Int64(file.settings.sampleRate * 3))
             if ProcessInfo.processInfo.environment["WW_EXPORT_REFERENCE_FFMPEG"] != nil {
                 let reference = try reference(file.url)
                 #expect(abs(actual - reference.loudness) <= 0.1)
+                #expect(abs(reference.loudness - target) <= 0.2)
                 #expect(reference.peak <= -1)
             }
         }
@@ -238,6 +238,22 @@ struct ExportLoudnessTests {
         #expect(silent.succeeded)
         #expect(silent.published.first?.loudness.targetStatus == .unmeasurable)
         #expect(silent.published.first?.loudness.measurement.truePeakDBTP == nil)
+    }
+
+    @Test func decodedCorrectionHonorsBothPeakLimitsAndNeverBoostsUnmeasurableAudio() throws {
+        let plan = ExportGainPlan(target: -16, ceiling: -1, measured: .init(integratedLUFS: -20, truePeakDBTP: -6))
+        let low = ExportLoudnessMeasurement(integratedLUFS: -16.5, truePeakDBTP: -3)
+        let high = ExportLoudnessMeasurement(integratedLUFS: -15.5, truePeakDBTP: -3)
+        let atCeiling = ExportLoudnessMeasurement(integratedLUFS: -16.5, truePeakDBTP: -1.72)
+        #expect(try #require(plan.correction(for: low, gain: 4)) == 4.25)
+        #expect(try #require(plan.correction(for: high, gain: 4)) == 3.5)
+        #expect(plan.correction(for: atCeiling, gain: 4) == nil)
+        #expect(plan.status(for: atCeiling, gain: 4, peakConstrained: false) == .peakLimited)
+        let withinTolerance = ExportLoudnessMeasurement(integratedLUFS: -16.15, truePeakDBTP: -1.75)
+        #expect(plan.status(for: withinTolerance, gain: 4.25, peakConstrained: true) == .achieved)
+        let quiet = ExportGainPlan(target: -16, ceiling: -1, measured: .init(integratedLUFS: nil, truePeakDBTP: -80))
+        #expect(quiet.correction(for: low, gain: 0) == nil)
+        #expect(quiet.status(for: low, gain: 0, peakConstrained: false) == .unmeasurable)
     }
 
     @Test func boostBoundSilenceAndPeakLimitedGainDoNotPretendSuccess() async throws {
