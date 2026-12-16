@@ -58,9 +58,8 @@ overlays the existing timeline; **Insert Intro** and **Insert & Ripple**
 explicitly create time. Shape clip fades in the inspector or adjust the
 visible automation.
 
-Choose **View > Show Mixer**, adjust input gain and processing, and select
-**Production Mix** in the control bar's **Mix/Source** menu before pressing
-Play. Source audition does not include the same processing. See
+Choose **View > Show Mixer**, adjust input gain and processing, and press
+**Play** to hear the production mix. Clear any recording Solo first. See
 [Audio Clips](audio-clips.md) and [Mixer](mixer.md).
 
 ## 6. Save and export

@@ -55,9 +55,7 @@ struct EpisodeClockDisplay: View {
     }
 
     private var title: String {
-        if model.isSourceTimePreview { return "Source Time" }
-        if !model.listening.usesProductionMix { return "Source Audition Time" }
-        return clock.title
+        model.previewClockTitle ?? clock.title
     }
 
     private var displayed: String {
@@ -71,7 +69,7 @@ struct EpisodeClockDisplay: View {
     }
 
     private var additionalReadout: String? {
-        guard model.listening.usesProductionMix else { return nil }
+        guard !model.isPreviewingRecordings else { return nil }
         var values: [String] = []
         if let secondary = configuration.secondaryClock {
             do {
@@ -108,7 +106,7 @@ struct EpisodeClockDisplay: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .disabled(!model.listening.usesProductionMix)
+            .disabled(model.isPreviewingRecordings)
             .accessibilityIdentifier("ww.controlBar.clock")
             TextField(title, text: Binding(get: { draft }, set: { value in
                 if draft != value {

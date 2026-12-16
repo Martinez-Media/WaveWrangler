@@ -159,7 +159,7 @@ struct EditingSettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("ww.settings.afterAlignment")
-                caption("Applied once after newly accepted alignment is verified on disk. Restore listening choices returns to your previous mix. Changing this default does not change open episodes or saved episode preferences.")
+                caption("Sets recording preview choices once after accepted timing is verified on disk. Play still uses the production mix unless you explicitly Solo. Changing this default does not change open episodes.")
             }
             Section("Timeline keyboard controls") {
                 Picker("Jump interval", selection: $settings.timelineJumpInterval) {

@@ -54,13 +54,6 @@ func revealTimelineControl(_ element: XCUIElement, in app: XCUIApplication) -> B
 }
 
 @MainActor
-func selectSourceAudition(in app: XCUIApplication) {
-    closeTimelineMore(in: app)
-    app.descendants(matching: .any)["ww.controlBar.listeningMode"].click()
-    app.menuItems["ww.audioWorkspace.sourceAudition"].click()
-}
-
-@MainActor
 func openTimelineAdd(in app: XCUIApplication) {
     let add = app.descendants(matching: .any)["ww.controlBar.add"]
     if !add.exists || !add.isHittable { openTimelineMore(in: app) }
@@ -122,10 +115,23 @@ func adjustTimelineSlider(_ identifier: String, to position: CGFloat, in app: XC
 }
 
 @MainActor
-func playProductionMix(in app: XCUIApplication) {
-    app.descendants(matching: .any)["ww.controlBar.listeningMode"].click()
-    app.menuItems["ww.audioWorkspace.playMix"].click()
-    app.buttons["alignment.waveforms.transport.play"].click()
+func playProductionMix(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    let play = app.buttons.matching(NSPredicate(
+        format: "identifier == %@ AND label == 'Play' AND enabled == true",
+        "alignment.waveforms.transport.play")).firstMatch
+    XCTAssertTrue(play.waitForExistence(timeout: 10) && play.isHittable, app.debugDescription, file: file, line: line)
+    play.click()
+    assertProductionMixPlaying(in: app, file: file, line: line)
+}
+
+@MainActor
+func assertProductionMixPlaying(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    // Pause is also shown during preparation, before any audio has started.
+    let playing = app.buttons.matching(NSPredicate(
+        format: "identifier == %@ AND label == 'Pause' AND value BEGINSWITH %@",
+        "alignment.waveforms.transport.play", "Playing the production mix")).firstMatch
+    XCTAssertTrue(playing.waitForExistence(timeout: 15), app.debugDescription, file: file, line: line)
+    XCTAssertFalse(app.descendants(matching: .any)["ww.controlBar.preview"].exists, file: file, line: line)
 }
 
 @MainActor

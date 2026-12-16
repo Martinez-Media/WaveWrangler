@@ -238,12 +238,12 @@ final class AccessibilityDiscoveryUITests: XCTestCase {
         XCUIElement.perform(withKeyModifiers: .option) { app.buttons["ww.mixer.toggle"].click() }
         let mixer = app.windows["ww.mixer.window"]
         let gain = mixer.textFields["ww.mixer.strip.master.gain"]
-        XCTAssertTrue(gain.waitForExistence(timeout: 5))
+        XCTAssertTrue(gain.waitForExistence(timeout: 5) && gain.isEnabled)
         gain.click()
         gain.typeKey("a", modifierFlags: .command)
         gain.typeText("24")
         gain.typeKey(.return, modifierFlags: [])
-        main.click()
+        focusEpisodeWorkspace(in: app)
         playProductionMix(in: app)
         let peak = mixer.buttons["ww.mixer.strip.master.peak"]
         XCTAssertTrue(wait { (peak.value as? String ?? "").contains("; clipping latched") })

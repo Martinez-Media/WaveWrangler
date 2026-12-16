@@ -69,9 +69,9 @@ final class AudioInsertionUITests: XCTestCase {
         replace(playhead, with: "10.25")
         playhead.typeKey(.return, modifierFlags: [])
         playProductionMix(in: app)
-        XCTAssertTrue(wait { app.buttons["alignment.waveforms.transport.play"].label == "Pause" }, app.debugDescription)
-        app.buttons["alignment.waveforms.transport.play"].click()
-        XCTAssertTrue(app.descendants(matching: .any)["ww.controlBar.listeningMode"].isHittable)
+        let play = app.buttons["alignment.waveforms.transport.play"]
+        play.click()
+        XCTAssertTrue(wait { play.label == "Play" && play.isHittable })
         focusWindow(review, in: app)
         review.buttons["ww.review.reattach"].click()
         XCTAssertTrue(wait { !review.exists })

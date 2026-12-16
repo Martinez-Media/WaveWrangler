@@ -420,9 +420,8 @@ struct SupplementalProductionHostedTests {
         let f = try await fixture()
         defer { f.close() }
         let model = EpisodeAlignmentModel(document: f.document, episodeID: f.episode, runtime: f.runtime)
-        model.playProductionMix(interval: 0...0.1)
+        model.playTransport(interval: 0...0.1)
         try await MixerHostedTests().wait { !model.canStopAudition }
-        #expect(model.listeningMode == .productionMix)
         #expect(model.auditionLabel == "Production mix reached the end of the selected program.")
         #expect(model.productionPlayheadSeconds == 0.1)
         #expect(f.document.store.residentModel.episode(f.episode)?.alignment == nil)

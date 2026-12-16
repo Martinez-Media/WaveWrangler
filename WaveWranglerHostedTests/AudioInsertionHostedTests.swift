@@ -162,7 +162,9 @@ struct AudioInsertionHostedTests {
         let savedURL = try #require(f.document.fileURL)
         let reopenedDocument = try #require(try NSDocumentController.shared.makeDocument(
             withContentsOf: savedURL, ofType: DocumentTypes.show) as? ShowDocument)
-        #expect(reopenedDocument.store.residentModel == after)
+        try await reopenedDocument.store.ensureEpisodeLoaded(episode.id)
+        let restored = reopenedDocument.store.residentModel == after
+        #expect(restored)
         reopenedDocument.close()
         let recipe = try await f.runtime.mixerRecipe(model: after, episode: episode.id, programFrames: 0..<1_920_000)
         let intro = try await f.runtime.productionPCM(recipe: recipe, model: after, frames: 0..<512)
@@ -180,7 +182,7 @@ struct AudioInsertionHostedTests {
         f.model.playProductionMix(interval: 0...0.5)
         try await helper.wait { f.model.isAuditioning || !f.model.isPreparingAudition }
         try #require(f.model.isAuditioning, Comment(rawValue: f.model.lastError ?? f.model.auditionLabel))
-        #expect(f.model.listening.usesProductionMix)
+        #expect(f.model.hasProductionPlayback)
         f.model.stopEnabledTracks()
         bed.owner.state.reviewPresentation.reattach()
         #expect(!bed.owner.state.reviewPresentation.isDetached)

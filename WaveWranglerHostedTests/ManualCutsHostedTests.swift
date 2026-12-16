@@ -274,7 +274,7 @@ struct ManualCutsHostedTests {
         #expect(cutEditObserved, "Expanded geometry must still observe document cut edits.")
     }
 
-    @Test func removedAudioAuditionsExplicitlyLeaveProductionMixAndKeepOtherCuts() async throws {
+    @Test func removedAudioPreviewsKeepOtherCutsAndReturnToMixForTheJoin() async throws {
         let f = try await AlignmentWaveformRetentionHostedTests().fixture(cleanupPrimaries: 1, durationSeconds: 6)
         defer { f.close() }
         f.model.placeGroupsAtSourceTime()
@@ -300,11 +300,10 @@ struct ManualCutsHostedTests {
         try #require(!f.model.enabledSources.isEmpty)
         let saved = f.document.store.residentModel
         for mode: ManualCutAudition in [.removed, .original] {
-            f.model.selectProductionMix()
             cleanup.auditionManualCut(cut.id, mode: mode)
-            let usesProductionMix = f.model.listening.usesProductionMix
-            #expect(!usesProductionMix, "Removed audio is an explicit diagnostic source audition, not a production selection")
+            #expect(f.model.activePreview == .cut)
             try await wait { !f.model.isPreparingAudition && !f.model.isAuditioning }
+            #expect(f.model.activePreview == nil && f.model.previewTitle == nil)
             let status = f.model.auditionLabel
             let error = cleanup.error
             #expect(status == "Finished selection audition.")
@@ -312,6 +311,18 @@ struct ManualCutsHostedTests {
             #expect(cleanup.cutTimeline.removals == [other.startFrame..<other.endFrame])
             #expect(f.document.store.residentModel == saved)
         }
+        f.model.waveformPlayheadSeconds = 1.5
+        f.model.listening.selection = 2.25...2.75
+        f.model.playSelection()
+        try await wait { !f.model.canStopAudition }
+        let selectedEnd = f.model.waveformPlayheadSeconds
+        #expect(selectedEnd == 2.75 && f.model.lastError == nil,
+                "A production selection uses its own range even if the cursor is in a revealed cut.")
+        cleanup.auditionManualCut(cut.id, mode: .join)
+        #expect(f.model.hasProductionPlayback)
+        try await wait { !f.model.canStopAudition }
+        #expect(f.model.auditionLabel == "Production mix reached the end of the selected program.")
+        #expect(f.document.store.residentModel == saved)
     }
 
     @Test(arguments: [(0.5, false), (2.0, true)])

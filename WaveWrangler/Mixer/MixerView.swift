@@ -109,8 +109,8 @@ struct MixerView: View {
         if presentation.state?.isReadOnly == true { return "Read-only show. Mixer editing is disabled." }
         if presentation.state?.store.document?.mixerTransactions.isBusy == true { return "Completing mixer transaction..." }
         if presentation.controller?.state == .loading { return "Loading Audio Units..." }
-        if !presentation.usesProductionMix {
-            return "Source audition. Input gain and source meters active; production controls bypassed."
+        if presentation.isPreviewing {
+            return "Previewing recordings. Production controls are bypassed until playback stops."
         }
         return "48 kHz stereo. Sample peak + RMS meters. Solo/Mute is not saved."
     }

@@ -56,13 +56,12 @@ final class DocumentationScreenshotUITests: XCTestCase {
         if inspector.value as? String == "Shown" { inspector.click() }
         selectTimelineLayout("By speaker", in: app)
         adjustTimelineSlider("alignment.waveforms.laneHeight", to: 0, in: app)
-        app.descendants(matching: .any)["ww.controlBar.listeningMode"].click()
-        app.menuItems["ww.audioWorkspace.playMix"].click()
         app.buttons["ww.mixer.toggle"].click()
         XCTAssertTrue(app.descendants(matching: .any)["ww.mixer.docked"].waitForExistence(timeout: 10))
         resizeBottomPane(to: 650, in: app, window: window)
         let masterFader = app.descendants(matching: .any)["ww.mixer.strip.master.fader"]
-        XCTAssertTrue(masterFader.isHittable && window.frame.contains(masterFader.frame), app.debugDescription)
+        XCTAssertTrue(masterFader.isEnabled && masterFader.isHittable && window.frame.contains(masterFader.frame),
+                      app.debugDescription)
         XCTAssertTrue(tracks.element(boundBy: 1).isHittable)
         capture("episode-workspace", element: window)
         app.buttons["ww.bottomPane.detachMixer"].click()

@@ -262,7 +262,7 @@ extension EpisodeCleanupModel {
         }
         error = nil
         if mode != .join, let workspaceAlignment {
-            workspaceAlignment.playEnabledTracks(interval: range, repeatInterval: false)
+            workspaceAlignment.playEnabledTracks(interval: range, repeatInterval: false, preview: .cut)
         } else {
             play(interval: range, loop: false)
         }

@@ -25,7 +25,6 @@ struct EpisodeWorkspaceViewState: Codable, Equatable {
     var laneHeight = 110.0
     var fillSpace = false
     var followPlayhead = true
-    var prefersProductionMix = false
     var startSeconds = 0.0
     var durationSeconds = 5.0
     var playheadSeconds = 0.0
@@ -48,7 +47,7 @@ struct EpisodeWorkspaceViewState: Codable, Equatable {
         case startSeconds, durationSeconds, playheadSeconds, trackScrollOffset
         case collapsedRecorders, collapsedSpeakers, destination, inspector, inspectorPresented
         case recordingsPresented, expandedManualCutID, reviewPanelPresented, reviewPanelHeight
-        case bottomPaneContent, prefersProductionMix
+        case bottomPaneContent
     }
 
     init(from decoder: any Decoder) throws {
@@ -59,7 +58,6 @@ struct EpisodeWorkspaceViewState: Codable, Equatable {
         laneHeight = try values.decode(Double.self, forKey: .laneHeight)
         fillSpace = try values.decodeIfPresent(Bool.self, forKey: .fillSpace) ?? false
         followPlayhead = try values.decodeIfPresent(Bool.self, forKey: .followPlayhead) ?? true
-        prefersProductionMix = try values.decodeIfPresent(Bool.self, forKey: .prefersProductionMix) ?? false
         startSeconds = try values.decode(Double.self, forKey: .startSeconds)
         durationSeconds = try values.decode(Double.self, forKey: .durationSeconds)
         playheadSeconds = try values.decode(Double.self, forKey: .playheadSeconds)

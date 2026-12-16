@@ -66,7 +66,7 @@ controls should not invalidate unrelated raw media work. A dependency snapshot
 is not complete source admission: live witnesses, formats and access generations
 still need runtime checks.
 
-Each Source or Mix Play owns its own `PlaybackVerification` and joins its
+Each streaming recording preview or production play owns a `PlaybackVerification` and joins its
 monitor before releasing inputs. `WWDecode` owns file observation and all
 descriptors; `WWSources` owns device-access snapshots. `AlignmentRuntime`
 shares only bounded, ungained dialogue samples across plays, never a playback

@@ -182,7 +182,7 @@ final class UnifiedWorkspaceUITests: XCTestCase {
         chooseAddRecordings(in: app)
         XCTAssertTrue(app.outlines["ww.setup.sources"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.outlines["ww.setup.speakers"].exists)
-        app.buttons["Done"].click()
+        app.buttons["ww.bottomPane.hide"].click()
         closeTimelineMore(in: app)
         XCTAssertTrue(wait { play.isHittable })
         if !minimumSize {
@@ -191,7 +191,7 @@ final class UnifiedWorkspaceUITests: XCTestCase {
             XCTAssertTrue(cancelImport.waitForExistence(timeout: 10), app.debugDescription)
             cancelImport.click()
             XCTAssertTrue(app.outlines["ww.setup.sources"].waitForExistence(timeout: 5))
-            app.buttons["Done"].click()
+            app.buttons["ww.bottomPane.hide"].click()
             closeTimelineMore(in: app)
             XCTAssertTrue(wait { play.isHittable })
             XCTAssertTrue(play.exists,
@@ -234,25 +234,21 @@ final class UnifiedWorkspaceUITests: XCTestCase {
         XCTAssertTrue(playSelection.waitForExistence(timeout: 5), app.debugDescription)
         if !minimumSize {
             app.typeKey(.space, modifierFlags: [])
-            XCTAssertTrue(wait { play.label == "Pause" }, app.debugDescription)
+            assertProductionMixPlaying(in: app)
             app.typeKey(.space, modifierFlags: [])
             XCTAssertTrue(wait { play.label == "Play" })
             app.typeKey(.space, modifierFlags: .shift)
-            XCTAssertTrue(wait { play.label == "Pause" }, app.debugDescription)
+            assertProductionMixPlaying(in: app)
             play.click()
             XCTAssertTrue(wait { play.label == "Play" && playSelection.isHittable })
-            play.click()
-            XCTAssertTrue(wait { play.label == "Pause" && playSelection.isHittable })
+            playProductionMix(in: app)
+            XCTAssertTrue(playSelection.isHittable)
             play.click()
             XCTAssertTrue(wait { play.label == "Play" })
         }
         app.buttons["Cycle selection"].firstMatch.click()
         playSelection.click()
-        XCTAssertTrue(wait {
-            let status = app.buttons["alignment.waveforms.transport.play"]
-            return app.buttons["alignment.waveforms.transport.play"].label == "Pause"
-                || (status.value as? String ?? status.label) == "Finished selection audition."
-        }, app.debugDescription)
+        assertProductionMixPlaying(in: app)
         let stop = app.buttons["alignment.waveforms.transport.stop"]
         reveal(stop, in: app)
         stop.click()
@@ -277,8 +273,15 @@ final class UnifiedWorkspaceUITests: XCTestCase {
         XCTAssertEqual(cycleStart.frame.midX, beforeStart, accuracy: 0.5, "Cycle dragging does not pan the timeline.")
         XCTAssertEqual(cycleStart.value as? String, beforeStartTime)
         XCTAssertEqual(playhead.value as? String, beforePlayhead, "Cycle dragging does not scrub the playhead.")
-        let transcriptSidebar = app.buttons["ww.sidebar.transcript"]
-        if transcriptSidebar.value as? String != "Shown" { transcriptSidebar.click() }
+        let reviewToggle = app.buttons["ww.review.toggle"]
+        if reviewToggle.value as? String != "Shown" { reviewToggle.click() }
+        XCTAssertTrue(app.descendants(matching: .any)["ww.review.table"].waitForExistence(timeout: 5))
+        let review = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "ww.cleanup.filler.review.")).firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
+        review.click()
+        let inspector = app.buttons["ww.sidebar.recording"]
+        if inspector.value as? String != "Shown" { inspector.click() }
         let reading = app.descendants(matching: .any)["ww.review.transcriptReading"]
         XCTAssertTrue(reading.waitForExistence(timeout: 5), app.debugDescription)
         reveal(reading, in: app, scrollID: "ww.inspector")
@@ -288,33 +291,24 @@ final class UnifiedWorkspaceUITests: XCTestCase {
                       app.debugDescription)
         XCTAssertFalse(app.staticTexts["Transcript for visible window"].exists)
         if !minimumSize {
-            let reviews = app.buttons["ww.cleanup.fillers.history"]
-            reveal(reviews, in: app, scrollID: "ww.inspector")
-            reviews.click()
-            XCTAssertTrue(app.descendants(matching: .any)["ww.review.table"].waitForExistence(timeout: 5),
-                          app.debugDescription)
-            let review = app.descendants(matching: .any).matching(NSPredicate(
-                format: "identifier BEGINSWITH %@", "ww.cleanup.filler.review.")).firstMatch
-            XCTAssertTrue(review.waitForExistence(timeout: 5), app.debugDescription)
-            review.click()
             let reviewID = String(review.identifier.dropFirst("ww.cleanup.filler.review.".count))
             XCTAssertTrue(app.textFields["ww.review.inspector.start"].waitForExistence(timeout: 5),
                           app.debugDescription)
             let marker = app.buttons["ww.cleanup.filler.\(reviewID)"]
             XCTAssertTrue(marker.waitForExistence(timeout: 10), app.debugDescription)
             let originalBounds = marker.value as? String
-            let transport = app.buttons["alignment.waveforms.transport.play"]
+            let finishedMix = "Production mix reached the end of the selected program."
             review.doubleClick()
-            XCTAssertTrue(wait { (transport.value as? String ?? transport.label) == "Finished selection audition." },
+            XCTAssertTrue(wait { play.value as? String == finishedMix },
                           app.debugDescription)
             review.click()
-            XCTAssertNotEqual(transport.value as? String ?? transport.label, "Finished selection audition.")
+            XCTAssertNotEqual(play.value as? String, finishedMix)
             let row = app.outlines["ww.review.table"].outlineRows.containing(.button, identifier: review.identifier).firstMatch
             XCTAssertTrue(row.exists)
             let statusCell = row.buttons["Needs review"]
             XCTAssertTrue(statusCell.isHittable)
             statusCell.doubleClick()
-            XCTAssertTrue(wait { (transport.value as? String ?? transport.label) == "Finished selection audition." },
+            XCTAssertTrue(wait { play.value as? String == finishedMix },
                           app.debugDescription)
             let expand = app.buttons["ww.review.size.\(reviewID).expand"]
             XCTAssertTrue(expand.isHittable)
@@ -326,7 +320,7 @@ final class UnifiedWorkspaceUITests: XCTestCase {
             let restore = app.buttons["ww.review.restore.\(reviewID)"]
             XCTAssertTrue(restore.waitForExistence(timeout: 5))
             review.doubleClick()
-            XCTAssertTrue(wait { (transport.value as? String ?? transport.label) == "Finished selection audition." },
+            XCTAssertTrue(wait { play.value as? String == "Finished selection audition." },
                           app.debugDescription)
             XCTAssertTrue(restore.exists, "Auditioning removed audio must not restore or remove its cut.")
             app.typeKey("z", modifierFlags: .command)
@@ -357,10 +351,10 @@ final class UnifiedWorkspaceUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         app.typeKey("4", modifierFlags: .command)
-        XCTAssertTrue(app.staticTexts["ww.show.blocked.heading"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Export isn't available yet"].exists)
-        app.typeKey("2", modifierFlags: .command)
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        let close = app.buttons["ww.export.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.click()
+        XCTAssertTrue(wait { play.isHittable })
     }
 
     private func selectLayout(_ title: String, in app: XCUIApplication) {

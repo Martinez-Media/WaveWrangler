@@ -136,6 +136,6 @@ and overlapping speakers stay in place. **Remove mute** or Undo restores it.
 
 This is different from temporary mixer Mute/Solo, which changes listening only.
 Neither cuts nor mute regions modify the original recordings. Inspect the result
-in [Production Mix](mixer.md) mode before [exporting](export.md).
+in the [production mix](mixer.md) before [exporting](export.md).
 
 [User guide](README.md)

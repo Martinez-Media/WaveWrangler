@@ -42,7 +42,7 @@ active cuts regardless of view, mute or Solo.
 
 After a successful scissors or review-row cut, seek relative to the new
 edited join. The device-local Autoplay after cut preference defaults off.
-When enabled, use normal transport in the current listening mode, not a
+When enabled, use normal transport, not a
 bounded audition. Do not wrap to the start at the end of the timeline.
 
 Show Cut is a separate review projection: expanding/hiding one cut changes
@@ -220,15 +220,19 @@ invalidates/silences all output instead of draining a tail.
 
 Clock inverses refuse unavailable positions rather than selecting another clock.
 The primary display accepts signed `HH:MM:SS.mmm` or seconds. Changing a clock
-does not seek or move media. Source Audition is labeled Source Time; expanded
+does not seek or move media. Untimed previews use source time; expanded
 review coordinates are not production clock inputs.
 
-Source Audition is the default for new and legacy workspace views. Restore the
-last explicit Mix/Source choice per show and episode on this Mac. Diagnostic
-playback changes the live route, not that preference. Production playback/selection/cycles respect
+Normal Play always uses production, including for legacy workspace views.
+Ignore the retired listening preference. Recording Solo and explicit
+review actions can request diagnostic audio; failure to admit production
+never selects it implicitly. Production playback, selections and cycles respect
 Episode Start/End including deliberately included silence. Hear Removed Audio
-and Hear Cut with Context explicitly choose diagnostic Source Audition and reveal
+and Hear Cut with Context explicitly request diagnostic playback and reveal
 only that cut; saved state and other cuts remain intact.
+When Undo or Redo reloads an archived episode, retain the expanded cut ID
+until the episode is resident. Validate it against the restored active cuts
+before showing the interval again; it is never a playback grant.
 
 Control-bar configuration is versioned app-local state shared by episode
 windows, not show content. Individual controls/group order, clocks, labels and

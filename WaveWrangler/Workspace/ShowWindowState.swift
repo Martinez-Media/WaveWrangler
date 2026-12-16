@@ -28,7 +28,7 @@ final class ShowWindowState {
         didSet {
             persistWorkspacePanels()
             if oldValue == .alignment, destination != .alignment, let alignmentModel,
-               alignmentModel.listeningMode != .productionMix || !mixerPresentation.isDetached {
+               !alignmentModel.hasProductionPlayback || !mixerPresentation.isDetached {
                 alignmentModel.stopAudition()
             }
             // Leaving Review revokes pending handoffs even if a new Setup selects the same speaker.
@@ -196,9 +196,9 @@ final class ShowWindowState {
 
     func alignmentWorkspaceDidDisappear() {
         let active = alignmentModel
-        let keepsProduction = mixerPresentation.isDetached && active?.listeningMode == .productionMix
+        let keepsProduction = mixerPresentation.isDetached && active?.hasProductionPlayback == true
         cleanupModel?.cancel(preservingWorkspacePlayback: keepsProduction)
-        if active?.listeningMode != .productionMix { active?.stopAudition() }
+        if active?.activePreview != nil { active?.stopAudition() }
     }
 
     func listeningState(for episode: EpisodeID) -> EpisodeListeningState {

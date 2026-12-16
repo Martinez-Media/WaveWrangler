@@ -224,6 +224,13 @@ final class VisualAlignmentUITests: XCTestCase {
             let confirm = app.buttons["ww.inspector.source.confirmOriginal"]
             XCTAssertFalse(confirm.exists, "Explicit import already authorizes this recording")
             XCTAssertFalse(app.buttons["ww.setup.authorizeOriginals"].exists)
+            // Accepting speaker suggestions does not confirm a production Primary.
+            XCTAssertTrue(app.chooseMenu(["Source", "Use as Primary"]))
+            let primary = app.outlines["ww.setup.speakers"].descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH 'ww.setup.speaker.' AND value BEGINSWITH %@ AND value ENDSWITH 'Primary chosen'",
+                "Primary \(name) "
+            )).firstMatch
+            XCTAssertTrue(primary.waitForExistence(timeout: 5), app.debugDescription)
         }
 
         openAlignment(in: app)
@@ -275,20 +282,13 @@ final class VisualAlignmentUITests: XCTestCase {
         remoteToggle.click()
         XCTAssertTrue(waitUntil { (remoteToggle.value as? String) == "On" })
         assertMeasuredRecordings(["host.wav", "guest.wav"], in: app)
-        let play = app.buttons["alignment.waveforms.transport.play"]
-        XCTAssertTrue(play.isHittable)
-        selectSourceAudition(in: app)
-        play.click()
-        let status = app.buttons["alignment.waveforms.transport.play"]
-        XCTAssertTrue(waitUntil { (status.value as? String ?? status.label).contains("Playing 1 timed track") },
-                      app.debugDescription)
+        playProductionMix(in: app)
         app.buttons["alignment.waveforms.transport.stop"].click()
         scrollTo(remoteToggle, in: app)
         remoteToggle.click()
+        XCTAssertTrue(waitUntil { remoteToggle.value as? String == "Off" })
         assertMeasuredRecordings(["host.wav", "guest.wav"], in: app)
-        play.click()
-        XCTAssertTrue(waitUntil { (status.value as? String ?? status.label).contains("Playing 2 timed tracks") },
-                      app.debugDescription)
+        playProductionMix(in: app)
         app.buttons["alignment.waveforms.transport.stop"].click()
         app.typeKey("s", modifierFlags: .command)
         let save = app.descendants(matching: .any).matching(identifier: "ww.show.saveStatus").firstMatch
@@ -306,6 +306,8 @@ final class VisualAlignmentUITests: XCTestCase {
                 ?? app.staticTexts["alignment.waveforms.revision"].label).contains("Map revision 2")
         })
         assertLoadedRecordings(["host.wav", "guest.wav"], in: app)
+        playProductionMix(in: app)
+        app.buttons["alignment.waveforms.transport.stop"].click()
         XCTAssertEqual(try [host, guest].map { try Data(contentsOf: $0) }, original)
     }
 
@@ -336,7 +338,7 @@ final class VisualAlignmentUITests: XCTestCase {
         scrollTo(tool, in: app)
         tool.click()
         app.menuItems["Move recorder"].click()
-        replace(app.textFields["alignment.waveforms.playhead"], with: "2.5", in: app)
+        seekUnplacedTimeline(in: app)
         let zoom = app.sliders["alignment.waveforms.zoom"]
         scrollTo(zoom, in: app)
         zoom.adjust(toNormalizedSliderPosition: 0.66)
@@ -422,8 +424,8 @@ final class VisualAlignmentUITests: XCTestCase {
         replace(playhead, with: "3.5", in: app)
         XCTAssertTrue(waitUntil {
             (timelineClockSeconds(playhead) ?? -1) > 2
-                && (ruler.value as? String ?? ruler.label).contains("Visible aligned time ruler")
-        }, "Editing aligned time must move the shared playhead")
+                && (ruler.value as? String ?? ruler.label).hasPrefix("Visible Episode Time")
+        }, "Editing Episode Time must move the shared playhead")
         XCTAssertTrue(waitUntil {
             tracks.count == 2 && !app.buttons["alignment.waveforms.load"].label.contains("Cancel")
         }, app.debugDescription)
@@ -442,7 +444,7 @@ final class VisualAlignmentUITests: XCTestCase {
         XCTAssertTrue(waitUntil { (timelineClockSeconds(playhead) ?? -1) < 4.5 })
         let marker = app.descendants(matching: .any)["alignment.waveforms.ruler.playhead"]
         XCTAssertTrue(marker.exists)
-        XCTAssertTrue(marker.label.contains("Aligned playhead"))
+        XCTAssertEqual(marker.label, "Program playhead")
         let beforeDrag = timelineClockSeconds(playhead) ?? -1
         let handle = rulerSurface.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
             dx: marker.frame.midX - rulerSurface.frame.minX, dy: 37
@@ -488,21 +490,24 @@ final class VisualAlignmentUITests: XCTestCase {
         XCTAssertTrue(target.exists, app.debugDescription)
         let solo = app.scrollViews["ww.alignment.workspace"].buttons["Solo synthetic-remote.wav"]
         scrollTo(solo, in: app)
-        selectSourceAudition(in: app)
         solo.click()
-        XCTAssertTrue(app.descendants(matching: .any)["alignment.waveforms.sourceTime"].waitForExistence(timeout: 5))
+        XCTAssertEqual(solo.value as? String, "On")
+        let sourceTime = app.descendants(matching: .any)["alignment.waveforms.sourceTime"]
+        XCTAssertTrue(sourceTime.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["alignment.waveforms.playhead"].label.hasPrefix("Source Time"))
         let play = app.buttons["alignment.waveforms.transport.play"]
         scrollTo(play, in: app)
         play.click()
-        let status = app.buttons["alignment.waveforms.transport.play"]
         XCTAssertTrue(waitUntil {
-            (status.value as? String ?? status.label).contains("original source time")
+            play.label == "Pause" && (play.value as? String ?? "").contains("original source time")
         }, app.debugDescription)
         XCTAssertFalse(app.staticTexts["alignment.waveforms.revision"].exists)
         app.buttons["alignment.waveforms.transport.stop"].click()
         scrollTo(solo, in: app)
         solo.click()
-        replace(app.textFields["alignment.waveforms.playhead"], with: "2.5", in: app)
+        XCTAssertEqual(solo.value as? String, "Off")
+        XCTAssertTrue(sourceTime.waitForNonExistence(timeout: 5))
+        seekUnplacedTimeline(in: app)
         let zoom = app.sliders["alignment.waveforms.zoom"]
         scrollTo(zoom, in: app)
         zoom.adjust(toNormalizedSliderPosition: 0.7)
@@ -550,6 +555,7 @@ final class VisualAlignmentUITests: XCTestCase {
             "-WWUITestResetPreferences", "YES",
             "-WWUITestOpenShow", "Manual Recorder Fixture",
             "-WWUITestShowFolder", folder,
+            "-WWEditingPlaybackPolicy", "keepChoices",
             "-WWUITestShowEpisodes", "1",
             "-WWUITestAlignmentFixture", "YES",
             "-WWUITestVisualAlignmentFixture", "YES",
@@ -611,16 +617,28 @@ final class VisualAlignmentUITests: XCTestCase {
         toggle.click()
         XCTAssertTrue(waitUntil { (toggle.value as? String) == "Off" })
         selectTimelineLayout("By recorder", in: app)
-        let group = app.scrollViews["ww.alignment.workspace"].buttons["Mute Remote recorder"]
+        let workspace = app.scrollViews["ww.alignment.workspace"]
+        let group = workspace.buttons["Mute Remote recorder"]
         scrollTo(group, in: app)
         group.click()
         XCTAssertTrue(waitUntil { target.exists && (group.value as? String) == "On" })
         let play = app.buttons["alignment.waveforms.transport.play"]
         scrollTo(play, in: app)
-        selectSourceAudition(in: app)
         play.click()
-        let status = app.buttons["alignment.waveforms.transport.play"]
-        XCTAssertTrue(waitUntil { (status.value as? String ?? status.label).contains("Playing 1 timed track") }, app.debugDescription)
+        XCTAssertTrue(waitUntil {
+            let status = play.value as? String ?? ""
+            return play.label == "Play" && status.hasPrefix("Production playback stopped:")
+                && status.contains("Confirm a Primary or add an audio clip")
+                && status.contains("No substitute audio was played.")
+        }, "Accepted timing without speaker assignments must not fall back to source audio. \(app.debugDescription)")
+        for name in ["synthetic-studio.wav", "synthetic-remote.wav"] {
+            let solo = workspace.buttons["Solo \(name)"]
+            scrollTo(solo, in: app)
+            solo.click()
+            XCTAssertEqual(solo.value as? String, "On")
+        }
+        play.click()
+        XCTAssertTrue(waitUntil { (play.value as? String ?? "").contains("Playing 1 timed track") }, app.debugDescription)
         app.buttons["alignment.waveforms.transport.stop"].click()
         scrollTo(group, in: app)
         group.click()
@@ -628,7 +646,7 @@ final class VisualAlignmentUITests: XCTestCase {
         XCTAssertTrue(waitUntil { (group.value as? String) == "Off" })
         scrollTo(play, in: app)
         play.click()
-        XCTAssertTrue(waitUntil { (status.value as? String ?? status.label).contains("Playing 2 timed tracks") }, app.debugDescription)
+        XCTAssertTrue(waitUntil { (play.value as? String ?? "").contains("Playing 2 timed tracks") }, app.debugDescription)
         app.buttons["alignment.waveforms.transport.stop"].click()
         selectTimelineLayout("By recorder", in: app)
         XCTAssertTrue(waitUntil { tracks.count == 2 })
@@ -647,6 +665,10 @@ final class VisualAlignmentUITests: XCTestCase {
         XCTAssertTrue(waitUntil {
             reopened.exists && (reopened.value as? String ?? reopened.label).contains("Map revision 2")
         })
+        XCTAssertTrue(waitUntil { recordingsAreLoaded(2, in: app) })
+        XCTAssertFalse(app.descendants(matching: .any)["ww.controlBar.preview"].exists,
+                       "Saving and reopening must not turn recording Solo into a saved playback mode.")
+        XCTAssertEqual(workspace.buttons["Solo synthetic-remote.wav"].value as? String, "Off")
     }
 
     func testActualWaveformsManualCorrectionAndUndo() throws {
@@ -811,7 +833,7 @@ final class VisualAlignmentUITests: XCTestCase {
         replace(app.textFields["alignment.waveforms.playhead"], with: "1", in: app)
         XCTAssertTrue(waitUntil { tracks.count == 2 && load.label == "Refresh audio" })
         let ruler = app.staticTexts["alignment.waveforms.ruler"]
-        XCTAssertTrue((ruler.value as? String ?? ruler.label).contains("Visible aligned time ruler"))
+        XCTAssertTrue((ruler.value as? String ?? ruler.label).hasPrefix("Visible Episode Time"))
         replace(app.textFields["alignment.waveforms.playhead"], with: "3", in: app)
         XCTAssertTrue(waitUntil { tracks.count == 2 && load.label == "Refresh audio" })
         XCTAssertTrue((timelineClockSeconds(app.textFields["alignment.waveforms.playhead"]) ?? 0) > 2)
@@ -865,7 +887,7 @@ final class VisualAlignmentUITests: XCTestCase {
             tracks.count == 2 && load.label == "Refresh audio"
         }, app.debugDescription)
         let ruler = app.staticTexts["alignment.waveforms.ruler"]
-        XCTAssertTrue((ruler.value as? String ?? ruler.label).contains("Visible aligned time ruler"))
+        XCTAssertTrue((ruler.value as? String ?? ruler.label).hasPrefix("Visible Episode Time"))
         XCTAssertEqual(revision.value as? String ?? revision.label, storedRevision)
         XCTAssertEqual(Set(tracks.allElementsBoundByIndex.map(\.identifier)), oldTrackIDs)
         attachHierarchy(app, name: "Main timeline navigated without a secondary overview or timing edit")
@@ -875,6 +897,16 @@ final class VisualAlignmentUITests: XCTestCase {
         XCTAssertFalse(overviewDisclosure.exists)
         XCTAssertTrue(oldTrackIDs.isDisjoint(with: Set(tracks.allElementsBoundByIndex.map(\.identifier))))
         attachHierarchy(app, name: "Second episode replaces all first-episode waveform identities")
+    }
+
+    private func seekUnplacedTimeline(in app: XCUIApplication) {
+        // Before placement there is no Episode Start from which to measure Episode Time.
+        closeTimelineMore(in: app)
+        app.menuButtons["ww.controlBar.clock"].click()
+        app.menuItems["Timeline Time"].click()
+        let playhead = app.textFields["alignment.waveforms.playhead"]
+        replace(playhead, with: "2.5", in: app)
+        XCTAssertTrue(waitUntil { playhead.value as? String == "00:00:02.500" }, app.debugDescription)
     }
 
     private func unlockTarget(in app: XCUIApplication) {

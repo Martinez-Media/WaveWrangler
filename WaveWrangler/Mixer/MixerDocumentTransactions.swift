@@ -78,7 +78,7 @@ final class MixerDocumentTransactions {
             for other in others { try await other.endEditorObservation() }
             presentations.forEach { $0.dismissEditorsAfterCapture() }
             for state in states where others.contains(where: { state.alignmentModel?.mixer === $0 }) {
-                if state.alignmentModel?.listeningMode == .productionMix { state.alignmentModel?.stopAudition() }
+                if state.alignmentModel?.hasProductionPlayback == true { state.alignmentModel?.stopAudition() }
             }
             others.forEach { $0.invalidatePreparedInstance() }
         } catch {
@@ -91,7 +91,7 @@ final class MixerDocumentTransactions {
         let others = liveControllers.filter { $0 !== source && $0.episodeID == source.episodeID && !$0.hasObservedState }
         for state in document.map({ ShowWindowRegistry.states(for: $0.store) }) ?? [] {
             if others.contains(where: { state.alignmentModel?.mixer === $0 }),
-               state.alignmentModel?.listeningMode == .productionMix {
+               state.alignmentModel?.hasProductionPlayback == true {
                 state.alignmentModel?.stopAudition()
             }
         }

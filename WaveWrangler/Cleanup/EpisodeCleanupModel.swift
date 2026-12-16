@@ -780,9 +780,7 @@ final class EpisodeCleanupModel {
     }
 
     func playSelectedRange(context: Double) {
-        if let cut = expandedManualCut {
-            auditionManualCut(cut.id, mode: context > 0 ? .original : .removed)
-        } else if let review = selectedFiller {
+        if let review = selectedFiller {
             auditionFiller(review.id, context: context)
         } else if let workspaceAlignment {
             workspaceAlignment.playSelection(context: context)
@@ -817,11 +815,12 @@ final class EpisodeCleanupModel {
 
     func play(interval: ClosedRange<Double>?, loop: Bool, applyingCuts: Bool = true) {
         if let workspaceAlignment {
-            if applyingCuts, workspaceAlignment.listening.usesProductionMix {
-                workspaceAlignment.playProductionMix(interval: interval, repeating: loop ? nil : false)
+            if applyingCuts {
+                workspaceAlignment.playProductionMix(interval: interval, repeating: loop,
+                    repeatWhile: { [weak self] in self?.loopsFillerAudition == true })
             } else {
                 workspaceAlignment.playEnabledTracks(interval: interval, repeatInterval: loop,
-                    repeatWhile: { [weak self] in self?.loopsFillerAudition == true }, applyingCuts: applyingCuts)
+                    repeatWhile: { [weak self] in self?.loopsFillerAudition == true }, applyingCuts: false, preview: .cut)
             }
             return
         }

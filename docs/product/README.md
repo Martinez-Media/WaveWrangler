@@ -29,9 +29,9 @@ build the current development app.
 speaker's production audio and transcription. A Backup is available for
 comparison, not automatically mixed into the episode.
 
-**Source Audition versus Production Mix:** source listening helps inspect
-recordings and timing. **Production Mix** uses production edits, Audio Clips,
-and mixer processing. Select the mode before pressing Play.
+**Playback versus previews:** Play uses production edits, Audio Clips and
+mixer processing. Recording Solo, alignment comparisons and removed-audio
+previews let you check material outside the mix.
 
 **Review versus edit:** a timing proposal, a transcript, or a filler review is
 information to inspect. Timing requires acceptance; removing audio requires a

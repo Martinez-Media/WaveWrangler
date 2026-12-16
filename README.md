@@ -47,12 +47,11 @@ See [Transcription and editing](docs/product/transcription-and-editing.md) and
 
 ### Hear the mix you intend to export
 
-Select **Production Mix** in the control bar's **Mix/Source** menu, then press
-Play to hear speaker Primaries, saved edits, Audio Clips, speaker processing,
+Press **Play** to hear speaker Primaries, saved edits, Audio Clips, speaker processing,
 and Master processing. Dock the mixer below the timeline or detach it.
 
-Source audition is different: it helps compare recordings and timing, not
-judge the finished mix. Backups are not automatically added to production.
+Use recording Solo to inspect individual recordings and timing. Backups
+are not automatically added to production.
 See [Mixer](docs/product/mixer.md) and [Export](docs/product/export.md).
 
 ## A short first-session workflow
@@ -66,7 +65,7 @@ See [Mixer](docs/product/mixer.md) and [Export](docs/product/export.md).
 4. **Review and edit.** Download a model when you choose to, transcribe,
    audition words and selections, and make deliberate cuts or mutes.
 5. **Add music and mix.** Place Audio Clips, shape fades, balance the speaker
-   strips, and audition in **Production Mix** mode.
+   strips, and play the production mix.
 6. **Export.** Review Episode Start/End, choose formats and a destination,
    and check metadata before starting the whole-episode export.
 

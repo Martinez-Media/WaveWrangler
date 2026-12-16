@@ -95,7 +95,7 @@ struct UnifiedWorkspaceHostedTests {
     }
 
     @Test func nativeWorkspaceHasOneTransportAndKeepsCachedAudioDuringNavigation() async throws {
-        let f = try await AlignmentWaveformRetentionHostedTests().fixture(cleanupPrimaries: 1)
+        let f = try await AlignmentWaveformRetentionHostedTests().fixture(cleanupPrimaries: 1, durationSeconds: 8)
         defer { f.close() }
         f.model.placeGroupsAtSourceTime()
         try await wait { !f.model.isWorking && f.document.verifiedModel == f.document.store.residentModel }
@@ -125,6 +125,7 @@ struct UnifiedWorkspaceHostedTests {
         try #require(f.model.previewWaveformViewport(start: 0, duration: 3))
         try #require(f.model.hasActiveSelection)
         f.model.toggleTimelinePlayback(cleanup: cleanup)
+        #expect(f.model.hasProductionPlayback)
         #expect(f.model.isPreparingAudition && f.model.canStopAudition,
                 "A requested audition is stoppable before its asynchronous task starts.")
         try await wait { f.model.canStopAudition || f.model.lastError != nil }
@@ -146,17 +147,19 @@ struct UnifiedWorkspaceHostedTests {
         #expect(!cleanup.isPlaying && !cleanup.isPreparingPlayback)
         cleanup.loopsFillerAudition = true
         cleanup.play(interval: 1...1.2, loop: true)
+        #expect(f.model.hasProductionPlayback)
         #expect(cleanup.isPreparingPlayback && f.model.canStopAudition,
                 "Loop restarts keep the shared Stop control continuously available.")
         try await Task.sleep(for: .milliseconds(800))
         try await wait { cleanup.isPlaying }
         #expect(cleanup.isPlaying && f.model.canStopAudition, "Filler loop uses the shared transport without enabling cycle.")
         #expect(!cleanup.listening.cycleEnabled)
-        cleanup.stopPlayback()
+        cleanup.loopsFillerAudition = false
+        try await wait { !f.model.canStopAudition }
         #expect(!f.model.canStopAudition && !cleanup.isPlaying)
+        #expect(f.model.productionPlayheadSeconds == 1.2 && f.model.lastError == nil)
         cleanup.stop()
-        #expect(cleanup.playhead == f.model.waveformStartSeconds
-                && f.model.waveformPlayheadSeconds == cleanup.playhead)
+        #expect(cleanup.playhead == 0 && f.model.waveformPlayheadSeconds == cleanup.playhead)
         #expect(f.document.store.residentModel == before)
         #expect(cleanup.windowStrokes.isEmpty && cleanup.overviewStrokes.isEmpty,
                 "The integrated transcript service does not decode a competing timeline.")

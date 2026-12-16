@@ -83,7 +83,7 @@ Moves, trims, splits, Save, and Undo/Redo retain the clip's curve and source
 ownership. Review-only audio exposed by **Show cut** is not a destination for
 clip placement, inserted time, or automation.
 
-Use [Production Mix](mixer.md) mode to hear supplemental clips with the speakers
-and processing; source audition is not the production arrangement.
+Press **Play** to hear supplemental clips with the speakers and
+[mixer processing](mixer.md). Recording previews omit supplemental clips.
 
 [User guide](README.md)

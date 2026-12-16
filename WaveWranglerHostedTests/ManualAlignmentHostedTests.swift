@@ -35,6 +35,28 @@ struct ManualAlignmentHostedTests {
         try #require(model.waveformPickedPoint?.source == track.id)
     }
 
+    @Test func oneEnabledRecordingDoesNotSubstituteForAnUnavailableMix() async throws {
+        let f = try await AlignmentWaveformRetentionHostedTests().fixture(durationSeconds: 4)
+        defer { f.close() }
+        let episode = try #require(f.document.store.residentModel.episode(f.model.episodeID))
+        f.model.setTrack(f.target, enabled: false)
+        try #require(f.model.enabledSources.count == 1)
+        #expect(!f.model.isSourceTimePreview)
+        f.model.playTransport()
+        #expect(f.model.hasProductionPlayback)
+        try await wait(f.model.auditionLabel) { !f.model.canStopAudition }
+        #expect(f.model.lastError != nil && f.model.auditionLabel.contains("No substitute audio"))
+        #expect(f.model.playbackClockForTesting == nil && f.model.activePreview == nil)
+
+        try f.model.listening.applyAcceptedAlignmentPolicy(.soloPrimaries, in: episode,
+                                                          identity: "synthetic", revision: 1)
+        #expect(!f.model.listening.playback.soloed.isEmpty && !f.model.isSourceTimePreview)
+        f.model.playTransport()
+        #expect(f.model.hasProductionPlayback)
+        f.model.stopAudition()
+        #expect(!f.model.canStopAudition && f.model.previewTitle == nil)
+    }
+
     @Test func soloAnUntimedRecordingPlaysOriginalTimeWithoutSavingAnAlignment() async throws {
         let f = try await AlignmentWaveformRetentionHostedTests().fixture(durationSeconds: 4)
         defer { f.close() }
@@ -43,10 +65,11 @@ struct ManualAlignmentHostedTests {
         f.model.setSoloed(true, scope: .source(f.target))
         f.model.waveformPlayheadSeconds = 0.25
         #expect(f.model.isSourceTimePreview && !f.model.sourceHasAcceptedTiming(f.target))
-        f.model.playEnabledTracks(interval: 0.25...1.25, repeatInterval: false)
+        f.model.listening.selection = 0.25...1.25
+        f.model.toggleTimelinePlayback(cleanup: nil)
         try await wait(f.model.lastError ?? f.model.auditionLabel) { f.model.isAuditioning || f.model.lastError != nil }
         try #require(f.model.lastError == nil, "\(f.model.lastError ?? "")")
-        #expect(f.model.listeningMode == .sourceTimePreview)
+        #expect(f.model.activePreview == .solo && f.model.isSourceTimePreview)
         #expect(f.model.sourceTimePreviewSource == f.target)
         #expect(f.model.reviewPlaybackAlignedTime == nil, "Untimed source playback has no transcript position.")
         #expect(f.model.auditionLabel.contains("source"))
@@ -81,11 +104,13 @@ struct ManualAlignmentHostedTests {
         let original = f.document.store.residentModel
         f.model.setSoloed(true, scope: .source(f.target))
         f.model.waveformPlayheadSeconds = -300
-        f.model.playEnabledTracks()
+        f.model.playTransport()
         try await wait(f.model.lastError ?? f.model.auditionLabel) { f.model.isAuditioning || f.model.lastError != nil }
         try #require(f.model.lastError == nil, "\(f.model.lastError ?? "")")
         #expect(f.model.playbackClockForTesting?.startSeconds == 0)
-        f.model.stopAudition()
+        f.model.setSoloed(false, scope: .source(f.target))
+        #expect(!f.model.canStopAudition && !f.model.isSourceTimePreview)
+        #expect(f.model.previewTitle == nil)
         #expect(f.document.store.residentModel == original)
     }
 

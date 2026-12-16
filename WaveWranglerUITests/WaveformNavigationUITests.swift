@@ -78,6 +78,9 @@ final class WaveformNavigationUITests: XCTestCase {
         let clock = app.textFields["alignment.waveforms.playhead"]
         let more = app.buttons["ww.controlBar.more"]
         XCTAssertTrue(play.isHittable && stop.isHittable && clock.isHittable && more.isHittable, app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any)["ww.controlBar.listeningMode"].exists)
+        XCTAssertTrue(app.menuButtons["ww.controlBar.clock"].isEnabled)
+        XCTAssertTrue(clock.label.hasPrefix("Episode Time"))
         XCTAssertEqual(play.frame.midY, stop.frame.midY, accuracy: 2)
         XCTAssertLessThan(abs(play.frame.midY - clock.frame.midY), 16)
         XCTAssertEqual(clock.value as? String, "00:00:00.000")
@@ -214,6 +217,7 @@ final class WaveformNavigationUITests: XCTestCase {
         app.buttons["ww.controlBar.more"].click()
         let boundaries = app.descendants(matching: .any)["ww.audioWorkspace.boundaries"]
         XCTAssertTrue(boundaries.waitForExistence(timeout: 5) && boundaries.isHittable, app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any)["ww.controlBar.listeningMode"].exists)
         XCTAssertTrue(app.buttons["ww.controlBar.customize"].exists)
     }
 

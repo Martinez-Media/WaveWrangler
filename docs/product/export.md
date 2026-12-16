@@ -25,8 +25,8 @@ continue outside the speaker range. **Edit Boundary Times** labels the
 distinction: episode times use Timeline Time; speaker times use original aligned
 time. Blank means Automatic.
 
-Select **Production Mix**, then Play to check the result, rather than using
-diagnostic source audition. Temporary mixer Solo/Mute is not an export setting.
+Clear recording Solo and temporary mixer Solo/Mute, then press **Play** to
+check the mix. These temporary listening choices are not export settings.
 Resolve source, timing, and effect readiness errors instead of expecting export
 to substitute another recording.
 

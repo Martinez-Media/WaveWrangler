@@ -117,6 +117,30 @@ struct ControlsSidebarHostedTests {
         #expect(listening.playback == current, "An unavailable preset cannot silently change listening.")
     }
 
+    @Test func automaticSoloDoesNotArmPreviewAndRestoringPrunesDeletedSolos() throws {
+        let primary = SourceRecord(displayNameHint: "Primary")
+        let backup = SourceRecord(displayNameHint: "Backup")
+        var episode = Episode(title: "Synthetic", sources: [primary, backup], speakerAssignments: [
+            .init(speakerID: SpeakerID(), primary: .init(sourceID: primary.id, statedChannel: 0))
+        ])
+        let listening = EpisodeListeningState()
+        try listening.applyAcceptedAlignmentPolicy(.soloPrimaries, in: episode, identity: "first", revision: 1)
+        #expect(!listening.listeningPresetIsActive(.soloPrimaries, in: episode))
+        #expect(try listening.applyListeningPreset(.soloPrimaries, in: episode))
+        #expect(listening.explicitSolos == [.source(primary.id)])
+        listening.restoreListeningChoices(in: episode)
+        #expect(listening.explicitSolos.isEmpty)
+
+        listening.setSoloed(true, scope: .source(backup.id))
+        listening.setSoloed(true, scope: .source(primary.id))
+        try listening.applyAcceptedAlignmentPolicy(.keepChoices, in: episode, identity: "second", revision: 2)
+        #expect(try listening.applyListeningPreset(.soloBackups, in: episode))
+        episode.sources.removeLast()
+        listening.restoreListeningChoices(in: episode)
+        #expect(listening.explicitSolos == [.source(primary.id)])
+        #expect(listening.playback.soloed == listening.explicitSolos)
+    }
+
     @Test func optionExtendsLiveSelectionWithoutChangingItsEdgesOrTool() throws {
         let listening = EpisodeListeningState()
         let monitor = TimelineToolModifierMonitor.MonitorView(listening: listening)

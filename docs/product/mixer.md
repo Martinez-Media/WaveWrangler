@@ -1,11 +1,10 @@
 # Mixer and production listening
 
-Episodes start in **Source Audition** so you can inspect recordings and
-alignment. Select **Production Mix** in the control bar's **Source/Mix** menu
-to hear production processing and judge the episode you intend to export.
-Switching modes stops the current audition; selecting a mode does not start it.
-WaveWrangler remembers your menu choice for each episode on this Mac, even
-after you quit. Listening to removed audio does not change that preference.
+Press **Play** to hear the production mix. There is no listening mode to
+choose. If a required Primary, alignment or effect is unavailable, WaveWrangler
+reports the problem rather than silently playing unprocessed recordings.
+To inspect a recording separately, use recording **Solo**. Clear it before
+judging the finished mix.
 
 ![Speaker and Audio Track strips, insert slots, and the Master strip](../assets/screenshots/mixer.png)
 
@@ -24,7 +23,7 @@ the default, and detaches it when docking is the default. Changing the preferenc
 leaves open panels where they are.
 
 Each editor owns its mixer window and transport binding. Opening the mixer does
-not start playback or change source-listening choices. Closing its originating
+not start playback or change recording preview choices. Closing its originating
 episode editor also closes the mixer and effect editors.
 
 ## Balance speakers and Master
@@ -34,7 +33,7 @@ pinned **Master** strip. The speaker's chosen **Primary** and channel identify
 its input. Backups are not automatically mixed in.
 
 **Input gain (dB)** is shared with the Recording inspector and precedes inserts.
-It also affects diagnostic source listening, but does not change original media,
+It also affects recording previews, but does not change original media,
 measured waveform data, or the input used for alignment and transcription.
 Replacing a Primary uses the replacement recording/channel's own input gain;
 the speaker's inserts, fader, and pan remain speaker settings.
@@ -42,8 +41,7 @@ the speaker's inserts, fader, and pan remain speaker settings.
 Use the speaker fader and pan to balance the processed signal. Supplemental
 Audio Tracks have their own inserts, output fader, and stereo **Balance**.
 Master processing and output gain control the combined mix. These edits use
-normal show Save and Undo/Redo; production controls are bypassed during source
-audition.
+normal show Save and Undo/Redo. Recording previews bypass production controls.
 
 ## Auto Input Gain
 
@@ -82,7 +80,7 @@ After a cut, the mixer can reuse compatible effects without reloading them.
 It resets their playback history so sound from the previous pass does not
 carry into the new audition. The preparation overlay still appears when needed.
 
-Both listening modes can reuse unchanged audio after a cut. Each Play checks
+Playback can reuse unchanged audio after a cut. Each Play checks
 access again. If a required recording changes or becomes unavailable during
 playback, WaveWrangler stops rather than continuing with an old copy.
 
@@ -90,9 +88,12 @@ Mixer **Solo/Mute** is temporary production listening, not a saved export choice
 or a source-role change. Use saved [speaker mute regions](transcription-and-editing.md#mute-only-one-speaker)
 for an intentional region edit.
 
-Diagnostic source listening omits production inserts and faders. Soloing an
-untimed recording plays original source time without activating accepted timing
-or applying cuts. Do not use that mode to approve the final edit.
+Recording **Solo** and the **Primaries** and **Backups** listening presets
+show **Solo Preview**. Press Play to hear those recordings without production
+inserts or faders. Stop ends playback; clear Solo to return to the mix.
+Automatic choices after alignment do not start a preview. Soloing one untimed
+recording plays its original source time without applying alignment or cuts.
+Hearing removed audio is also a preview. **Hear edited join** plays the mix.
 
 Monitoring is buffered, not live microphone monitoring or zero-latency
 processing. Meters describe prepared digital audio, not acoustic output.

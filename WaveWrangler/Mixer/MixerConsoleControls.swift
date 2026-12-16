@@ -133,7 +133,7 @@ struct MixerConsoleMeterView: View {
     let levels: [MixerConsoleLevel]
     let updatedAt: Date
     let playing: Bool
-    var sourceAudition = false
+    var isPreviewing = false
     let identifier: String
     @State private var decayFinished = false
 
@@ -175,7 +175,7 @@ struct MixerConsoleMeterView: View {
             decayFinished = true
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(sourceAudition ? "Source audition peak and RMS levels" : "Post-fader peak and RMS levels")
+        .accessibilityLabel(isPreviewing ? "Recording preview peak and RMS levels" : "Post-fader peak and RMS levels")
         .accessibilityValue(levels.map { level in
             "Peak \(db(level.peakDB)), RMS \(db(level.rmsDB))\(level.clipped ? ", clipped" : "")"
         }.joined(separator: "; "))

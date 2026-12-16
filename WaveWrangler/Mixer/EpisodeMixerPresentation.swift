@@ -40,23 +40,21 @@ final class EpisodeMixerPresentation {
     var episode: Episode? { state?.selectedEpisode }
     var mix: EpisodeMixState { episode?.mix ?? EpisodeMixState() }
     var canEdit: Bool { state?.canEdit == true && !isClosed }
-    var usesProductionMix: Bool { model?.listening.usesProductionMix != false }
-    var canEditMix: Bool { canEdit && usesProductionMix }
+    var isPreviewing: Bool { model?.activePreview != nil }
+    var canEditMix: Bool { canEdit && !isPreviewing }
     var consoleMeters: MixerConsoleSnapshot {
-        usesProductionMix ? controller?.consoleMeters ?? MixerConsoleSnapshot()
-            : model?.sourceConsoleMeters ?? MixerConsoleSnapshot()
+        (isPreviewing ? model?.sourceConsoleMeters : controller?.consoleMeters) ?? MixerConsoleSnapshot()
     }
     var metersUpdatedAt: Date {
-        (usesProductionMix ? controller?.metersUpdatedAt : model?.sourceMetersUpdatedAt) ?? .now
+        (isPreviewing ? model?.sourceMetersUpdatedAt : controller?.metersUpdatedAt) ?? .now
     }
     var metersPlaying: Bool {
-        usesProductionMix ? controller?.state == .playing
-            : model?.isAuditioning == true && model?.listeningMode != .productionMix
+        isPreviewing ? model?.isAuditioning == true : controller?.state == .playing
     }
 
     func resetMeterPeaks(for bus: MixerBus) {
-        if usesProductionMix { controller?.resetMeterPeaks(for: bus) }
-        else { model?.resetSourceMeterPeaks(for: bus) }
+        if isPreviewing { model?.resetSourceMeterPeaks(for: bus) }
+        else { controller?.resetMeterPeaks(for: bus) }
     }
     var insertRowCount: Int {
         let racks = (episode?.speakerAssignments ?? []).map { mix.state(for: $0.speakerID).inserts }
@@ -228,7 +226,7 @@ final class EpisodeMixerPresentation {
             closeAuxiliaryWindows()
             return
         }
-        if model.listeningMode == .sourceAudition,
+        if model.activePreview != nil,
            prior.episode(id)?.mix?.inputGains != episode.mix?.inputGains,
            !model.hasStreamingSourcePlayback {
             model.stopAudition()

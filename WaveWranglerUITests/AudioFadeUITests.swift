@@ -241,12 +241,11 @@ final class AudioFadeUITests: XCTestCase {
             XCTAssertEqual(app.textFields["alignment.waveforms.playhead"].frame, chrome)
             XCTAssertEqual(clip.frame, lane)
         }
-        XCTAssertTrue(app.descendants(matching: .any)["ww.controlBar.listeningMode"].isHittable)
         seek(app, to: "0.5")
         playProductionMix(in: app)
-        XCTAssertTrue(wait { app.buttons["alignment.waveforms.transport.play"].label == "Pause" },
-                      app.debugDescription)
-        app.buttons["alignment.waveforms.transport.play"].click()
+        let play = app.buttons["alignment.waveforms.transport.play"]
+        play.click()
+        XCTAssertTrue(wait { play.label == "Play" && play.isHittable })
         screenshot(app, name: "F8 detached review keeps fixed timeline chrome and unchanged clip lane")
         focusWindow(review, in: app)
         review.buttons["ww.review.reattach"].click()

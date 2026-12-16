@@ -57,7 +57,13 @@ struct EpisodeControlBar: View {
                     AudioWorkspaceActions(state: state, alignment: model, surface: .add)
                     Divider().frame(height: 28)
                 }
-                listeningMode
+                if let preview = model.previewTitle {
+                    Text(preview)
+                        .font(.caption.weight(.semibold))
+                        .fixedSize()
+                        .accessibilityIdentifier("ww.controlBar.preview")
+                        .help("Preview bypasses the production mix and may include excluded audio. Clear Solo to return to normal playback.")
+                }
                 transport
             }
             EpisodeClockDisplay(model: model, clock: $settings.controlBar.primaryClock,
@@ -107,22 +113,6 @@ struct EpisodeControlBar: View {
         case .fillSpace: navigation.fillSpaceButton
         case .normalize: normalization
         }
-    }
-
-    private var listeningMode: some View {
-        Menu {
-            Button("Source Audition") { model.selectSourceAudition() }
-                .accessibilityIdentifier("ww.audioWorkspace.sourceAudition")
-            Button("Production Mix") { model.selectProductionMix() }
-                .accessibilityIdentifier("ww.audioWorkspace.playMix")
-        } label: {
-            Label(model.listening.usesProductionMix ? "Mix" : "Source",
-                  systemImage: model.listening.usesProductionMix ? "waveform" : "ear")
-        }
-        .fixedSize()
-        .accessibilityIdentifier("ww.controlBar.listeningMode")
-        .accessibilityValue(model.listening.usesProductionMix ? "Production Mix" : "Source Audition")
-        .help("Mix follows Episode Start/End and saved speaker restriction. Source Audition is diagnostic and may expose excluded original audio.")
     }
 
     private var transport: some View {

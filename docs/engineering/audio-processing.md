@@ -14,11 +14,11 @@ rules without retaining a permission or presentation cache.
 is ephemeral: it neither activates accepted timing nor applies cuts and cannot
 be persisted or used as a production recipe.
 
-**Source Audition** compares currently admitted recording channels using
-explicit listening choices. Speaker mutes, boundaries and cuts apply where
-that path specifies them. It is not the final mix.
+**Diagnostic previews** compare admitted recording channels only for explicit
+actions such as recording Solo, alignment comparison and removed-cut review.
+They are not a selectable transport mode or a fallback for failed production.
 
-**Production Mix** consumes confirmed Primaries, supplemental clips, active
+**Production Mix** is the normal transport. It consumes confirmed Primaries, supplemental clips, active
 common cuts and insertions, speaker mutes, production bounds and the canonical
 mixer. It does not inherit transient Solo/Mute or display-layout choices.
 Diagnostic Show Cut expansion cannot supply its inverse map or reintroduce
@@ -157,7 +157,7 @@ changes and underruns stop visibly rather than inserting success-shaped silence.
 `WWAUDIO_UNDERRUN v=2` emits aggregate counts/times only, not PCM, paths or
 vendor state.
 
-`WWAUDIO_STARTUP` reports time from a Source or Mix request through initial
+`WWAUDIO_STARTUP` reports time from a recording preview or mix request through initial
 scheduling, with the intentional host-clock lead reported separately. These
 are not acoustic latency measurements. Compare first, repeated and post-cut
 starts separately; the two paths can share already prepared source tiles.
@@ -218,8 +218,8 @@ cycle/latency/tail packets retain exact independent allocations. Fresh completio
 tokens and pool retirement prevent callbacks from releasing another session's
 buffers.
 
-Source listening prepares a bounded first window and shares a host clock across
-tracks. Its producer waits on the same device-clock low-water signal as Mix
+Recording previews prepare a bounded first window and share a host clock across
+tracks. Their producer waits on the same device-clock low-water signal as the mix
 instead of polling capacity every two milliseconds. Optional newly audible
 sources join only at a freshly verified future
 boundary. Follow Playhead pages at the viewport edge; manual panning disables

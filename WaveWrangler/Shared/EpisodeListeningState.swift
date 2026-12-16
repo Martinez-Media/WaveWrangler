@@ -14,7 +14,6 @@ final class EpisodeListeningState {
 
     func restoreWorkspace(from store: EpisodeWorkspaceViewStore) {
         workspace = store.load() ?? EpisodeWorkspaceViewState()
-        usesProductionMix = workspace.prefersProductionMix
         viewStore = store
     }
 
@@ -44,12 +43,17 @@ final class EpisodeListeningState {
         }
     }
 
-    var playback = EpisodePlaybackState()
-    var usesProductionMix = false
+    var playback = EpisodePlaybackState() {
+        didSet { explicitSolos.formIntersection(playback.soloed) }
+    }
+    // An automatic after-alignment policy can set the same scopes without requesting a preview.
+    private(set) var explicitSolos: Set<EpisodePlaybackScope> = []
 
-    func selectListeningMode(productionMix: Bool) {
-        usesProductionMix = productionMix
-        workspace.prefersProductionMix = productionMix
+    func setSoloed(_ enabled: Bool, scope: EpisodePlaybackScope) {
+        // A Solo gesture must not also play recordings selected by an automatic policy.
+        if enabled, explicitSolos.isEmpty { playback.soloed.removeAll() }
+        playback.setSoloed(enabled, scope: scope)
+        if enabled { explicitSolos.insert(scope) }
     }
 
     var tool = Tool.select
@@ -73,14 +77,17 @@ final class EpisodeListeningState {
     @discardableResult
     func applyListeningPreset(_ policy: EditingPlaybackPolicy, in episode: Episode) throws -> Bool {
         let updated = try playback.applying(policy, in: episode)
-        guard updated != playback else { return false }
+        let solos = policy == .soloPrimaries || policy == .soloBackups ? updated.soloed : explicitSolos
+        guard updated != playback || solos != explicitSolos else { return false }
         if previousPlayback == nil { previousPlayback = playback }
         playback = updated
+        explicitSolos = solos
         return true
     }
 
     func listeningPresetIsActive(_ policy: EditingPlaybackPolicy, in episode: Episode) -> Bool {
         guard policy != .keepChoices, playback.canApply(policy, in: episode) else { return false }
+        if policy == .soloPrimaries || policy == .soloBackups, explicitSolos.isEmpty { return false }
         return (try? playback.applying(policy, in: episode)) == playback
     }
 
@@ -122,7 +129,18 @@ final class EpisodeListeningState {
     }
     var editingPolicyRevision: Int?
     private var appliedEditingPolicies: Set<String> = []
-    var previousPlayback: EpisodePlaybackState?
+    private var previousSolos: Set<EpisodePlaybackScope> = []
+    var previousPlayback: EpisodePlaybackState? {
+        didSet { previousSolos = previousPlayback == nil ? [] : explicitSolos }
+    }
+
+    func restoreListeningChoices(in episode: Episode) {
+        guard var restored = previousPlayback else { return }
+        restored.retainScopes(in: episode)
+        playback = restored
+        explicitSolos = previousSolos.intersection(restored.soloed)
+        previousPlayback = nil
+    }
 
     func applyAcceptedAlignmentPolicy(
         _ policy: EditingPlaybackPolicy, in episode: Episode, identity: String, revision: Int
@@ -130,7 +148,10 @@ final class EpisodeListeningState {
         let acceptance = "\(revision):\(identity)"
         guard !appliedEditingPolicies.contains(acceptance) else { return }
         let updated = try playback.applying(policy, in: episode)
-        if policy != .keepChoices { previousPlayback = playback }
+        if policy != .keepChoices {
+            previousPlayback = playback
+            explicitSolos.removeAll()
+        }
         playback = updated
         appliedEditingPolicies.insert(acceptance)
         editingPolicyRevision = revision
@@ -334,7 +355,7 @@ struct AudioTimelineSelectionToolbar: View {
     private func auditionButtons(_ range: ClosedRange<Double>) -> some View {
         HStack(spacing: 4) {
             Button("Play selection", systemImage: "play.fill") { play(0) }
-                .help("Play the selected interval using current Solo/Mute choices (Space).")
+                .help("Play the selection in the mix, or preview soloed recordings (Space).")
             Button("Play with context", systemImage: "play.rectangle") { play(0.5) }
                 .help("Play the selection with up to half a second before and after (Shift-Space). Episode IN/OUT is unchanged.")
             if let cleanup, cleanup.selectedFiller != nil {
@@ -409,14 +430,14 @@ struct AudioTimelineListeningButtons: View {
     var body: some View {
         HStack(spacing: 3) {
             Button("S") {
-                listening.playback.setSoloed(!listening.playback.soloed.contains(scope), scope: scope)
+                listening.setSoloed(!listening.explicitSolos.contains(scope), scope: scope)
                 changed()
             }
-            .tint(listening.playback.soloed.contains(scope) ? .yellow : .secondary)
+            .tint(listening.explicitSolos.contains(scope) ? .yellow : .secondary)
             .accessibilityLabel("Solo \(name)")
-            .accessibilityValue(listening.playback.soloed.contains(scope) ? "On" : "Off")
+            .accessibilityValue(listening.explicitSolos.contains(scope) ? "On" : "Off")
             .accessibilityIdentifier("ww.listening.solo.\(scopeIdentifier)")
-            .help("Add this track or group's files to the solo selection. Explicit Mute always wins.")
+            .help("Solo, then Play to preview the recording or group without the production mix. Clear Solo to return to the mix. Mute wins.")
             Button("M") {
                 listening.playback.setMuted(!listening.playback.muted.contains(scope), scope: scope)
                 changed()
@@ -425,7 +446,7 @@ struct AudioTimelineListeningButtons: View {
             .accessibilityLabel("Mute \(name)")
             .accessibilityValue(listening.playback.muted.contains(scope) ? "On" : "Off")
             .accessibilityIdentifier("ww.listening.mute.\(scopeIdentifier)")
-            .help("Mute this track or group's files without changing other Solo/Mute choices or assignments.")
+            .help("Mute this recording or group in previews. Use the mixer to mute a production track.")
         }
         .buttonStyle(.bordered)
         .controlSize(.mini)

@@ -117,13 +117,13 @@ independently for each view. These preferences apply on this Mac, not to the
 show's audio or other users. Availability/listening warnings remain visible;
 alignment and position controls stay out of **Speakers only**.
 
-Source listening choices control diagnostic audition, not the production mix.
+Use recording **Solo** to inspect a recording instead of the production mix.
 Solo an untimed recording to hear its **original source time**, without cuts or
 accepted-map activation. That makes neither the recording nor its siblings
 aligned. **Compare Aligned Audio** is a short reference/target listening check,
 not an export.
 
-For the finished episode, use [Production Mix](mixer.md). Timing edits use Save
+Clear recording Solo to return to the [production mix](mixer.md). Timing edits use Save
 and Undo/Redo. If analysis is blocked until the current timing is saved, choose
 **Save and Verify** at the top of the **Alignment** pane. It uses the same show
 save as **File > Save**. Once saving finishes, run **Align Tracks** again.

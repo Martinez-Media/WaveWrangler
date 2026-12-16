@@ -305,7 +305,7 @@ final class ControlsSidebarUITests: XCTestCase {
         rulerSurface.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)).click()
         app.typeKey(.space, modifierFlags: [])
         let play = app.buttons["alignment.waveforms.transport.play"]
-        XCTAssertTrue(wait { play.label == "Pause" }, "Space starts transport after clicking the timeline. \(app.debugDescription)")
+        assertProductionMixPlaying(in: app)
         app.typeKey(.space, modifierFlags: [])
         XCTAssertTrue(wait { play.label == "Play" }, "Space pauses transport without a focused control.")
         let timelinePlayhead = app.textFields["alignment.waveforms.playhead"]
@@ -449,26 +449,21 @@ final class ControlsSidebarUITests: XCTestCase {
         let tracks = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier BEGINSWITH 'alignment.waveforms.track.'"))
         XCTAssertTrue(wait { tracks.count == allTracks && tracks.count > 1 }, app.debugDescription)
-        let firstTrack = tracks.matching(identifier: tracks.element(boundBy: 0).identifier).firstMatch
-        let clickedTrack = tracks.matching(identifier: tracks.element(boundBy: 1).identifier).firstMatch
-        let clickedCut = clickedTrack.buttons[cutIdentifier]
-        reveal(clickedCut, in: app)
-        let firstFrame = firstTrack.frame
-        let clickedFrame = clickedTrack.frame
-        clickedCut.click()
-        let show = app.buttons["ww.timeline.cut.show"]
+        reveal(cut, in: app)
+        let trackFrames = tracks.allElementsBoundByIndex.map { ($0.identifier, $0.frame) }
+        cut.click()
+        let actions = app.descendants(matching: .any).matching(identifier: "ww.timeline.selection.actions")
+        let toolbar = actions.firstMatch
+        let show = toolbar.buttons["ww.timeline.cut.show"]
         XCTAssertTrue(show.waitForExistence(timeout: 5))
         XCTAssertEqual(app.popovers.count, 0, "Cut tools use the same inline toolbar as other markers.")
-        let actions = app.descendants(matching: .any).matching(identifier: "ww.timeline.selection.actions")
         XCTAssertEqual(actions.count, 1)
-        XCTAssertEqual(firstTrack.frame, firstFrame)
-        XCTAssertEqual(clickedTrack.frame, clickedFrame,
-                       "Showing cut tools must not shift the waveform or change header wrapping.")
-        XCTAssertLessThan(actions.firstMatch.frame.height, 40)
-        XCTAssertEqual(actions.firstMatch.frame.maxY, clickedTrack.frame.minY, accuracy: 20,
-                       "The cut toolbar belongs above the clicked track, not the first track.")
+        for (id, frame) in trackFrames {
+            XCTAssertEqual(tracks.matching(identifier: id).firstMatch.frame, frame,
+                           "Selecting a global cut must not shift the waveforms.")
+        }
         XCTAssertEqual(show.label, "Show cut")
-        let cutZoom = app.buttons["ww.timeline.cut.zoom"]
+        let cutZoom = toolbar.buttons["ww.timeline.cut.zoom"]
         let playheadBeforeZoom = app.textFields["alignment.waveforms.playhead"].value as? String
         XCTAssertTrue(cutZoom.isHittable)
         cutZoom.click()
@@ -482,8 +477,8 @@ final class ControlsSidebarUITests: XCTestCase {
         XCTAssertEqual(app.textFields["alignment.waveforms.playhead"].value as? String, playheadBeforeZoom)
         show.click()
         XCTAssertTrue(wait { show.label == "Hide cut" })
-        let start = clickedTrack.buttons[cutIdentifier + ".start"]
-        let end = clickedTrack.buttons[cutIdentifier + ".end"]
+        let start = app.buttons[cutIdentifier + ".start"]
+        let end = app.buttons[cutIdentifier + ".end"]
         XCTAssertTrue(start.waitForExistence(timeout: 5) && end.exists, app.debugDescription)
         XCTAssertFalse(cut.exists, "Expanded cuts use real waveform intervals rather than scissor seams.")
         let expandedPlayheadBeforeZoom = app.textFields["alignment.waveforms.playhead"].value as? String
@@ -506,18 +501,13 @@ final class ControlsSidebarUITests: XCTestCase {
         XCTAssertEqual(ruler.value as? String, expandedViewport)
         start.click()
         XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 5))
-        let firstEnd = firstTrack.buttons[cutIdentifier + ".end"]
-        reveal(firstEnd, in: app)
-        firstEnd.click()
-        XCTAssertEqual(actions.firstMatch.frame.maxY, firstTrack.frame.minY, accuracy: 20)
+        end.click()
         reveal(start, in: app)
         start.click()
         XCTAssertEqual(actions.count, 1)
-        XCTAssertEqual(actions.firstMatch.frame.maxY, clickedTrack.frame.minY, accuracy: 20,
-                       "Expanded boundary handles also update the editing context.")
         let transportStatus = app.buttons["alignment.waveforms.transport.play"]
         for action in ["play", "context"] {
-            app.buttons["ww.timeline.cut.\(action)"].click()
+            toolbar.buttons["ww.timeline.cut.\(action)"].click()
             XCTAssertTrue(wait {
                 app.buttons["alignment.waveforms.transport.play"].label == "Pause"
                     || (transportStatus.value as? String ?? transportStatus.label) == "Finished selection audition."
@@ -536,26 +526,22 @@ final class ControlsSidebarUITests: XCTestCase {
         XCTAssertTrue(wait { start.value as? String != previousStart }, app.debugDescription)
         XCTAssertEqual(end.value as? String, previousEnd, "Dragging start never moves the end handle.")
         app.typeKey("z", modifierFlags: .command)
-        XCTAssertTrue(wait { start.value as? String == previousStart }, "One Undo reverses a completed boundary drag.")
+        XCTAssertTrue(wait { start.exists && start.value as? String == previousStart }, "One Undo reverses a completed boundary drag.")
         app.typeKey("z", modifierFlags: [.command, .shift])
-        XCTAssertTrue(wait { start.value as? String != previousStart })
+        XCTAssertTrue(wait { start.exists && start.value as? String != previousStart })
         show.click()
         XCTAssertTrue(cut.waitForExistence(timeout: 5))
         XCTAssertNotEqual(cut.value as? String, previousCutValue)
         XCTAssertFalse(start.exists)
         XCTAssertEqual(show.label, "Show cut")
-        XCTAssertEqual(actions.firstMatch.frame.maxY, clickedTrack.frame.minY, accuracy: 20,
-                       "Hiding a cut preserves the clicked track context.")
-        app.buttons["ww.timeline.cut.play"].click()
+        XCTAssertEqual(actions.count, 1, "Hiding a cut preserves one global toolbar.")
+        toolbar.buttons["ww.timeline.cut.play"].click()
         XCTAssertTrue(wait {
-            app.buttons["alignment.waveforms.transport.play"].label == "Pause"
-                || (transportStatus.value as? String ?? transportStatus.label) == "Finished selection audition."
-        })
-        XCTAssertTrue(wait {
-            app.buttons["alignment.waveforms.transport.play"].label == "Play"
-                && (transportStatus.value as? String ?? transportStatus.label) == "Finished selection audition."
-        })
-        let restore = app.buttons["ww.timeline.cut.restore"]
+            transportStatus.label == "Play"
+                && transportStatus.value as? String == "Production mix reached the end of the selected program."
+        }, "Hearing the edited join must return to production after the removed-audio previews.")
+        XCTAssertFalse(app.descendants(matching: .any)["ww.controlBar.preview"].exists)
+        let restore = toolbar.buttons["ww.timeline.cut.restore"]
         reveal(restore, in: app)
         restore.click()
         XCTAssertTrue(app.buttons[markerID].waitForExistence(timeout: 5))
@@ -627,10 +613,7 @@ final class ControlsSidebarUITests: XCTestCase {
             format: "identifier BEGINSWITH 'alignment.waveforms.track.'"))
         XCTAssertTrue(wait { tracks.count == 1 }, "A restored wide Speakers only view must load its Primary track.")
         XCTAssertFalse(tracks.firstMatch.label.contains("waveform. 0 measured amplitude bins"))
-        let play = app.buttons["alignment.waveforms.transport.play"]
-        XCTAssertTrue(play.isEnabled)
-        play.click()
-        XCTAssertTrue(wait { play.label == "Pause" })
+        playProductionMix(in: app)
         app.buttons["alignment.waveforms.transport.stop"].click()
     }
 

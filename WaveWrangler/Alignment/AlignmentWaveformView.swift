@@ -590,8 +590,8 @@ struct AlignmentWaveformView: View {
                 if model.waveformDurationSeconds <= 30 {
                     model.loadWaveforms(keepingSnapshot: true, preload: true)
                 }
-            }, isEdited: !model.cutTimeline.removals.isEmpty,
-            coordinateLabel: model.listening.usesProductionMix ? primaryClock.title : "Source Audition Time",
+            }, isEdited: !model.isSourceTimePreview && !model.cutTimeline.removals.isEmpty,
+            coordinateLabel: model.previewClockTitle ?? primaryClock.title,
             tickLabel: { time in
                 guard let seconds = try? model.displayClockSeconds(at: time, clock: primaryClock) else { return "—" }
                 return EpisodeTimeDisplay.format(seconds)
@@ -622,7 +622,7 @@ struct AlignmentWaveformView: View {
     private var excludedSpeech: some View {
         SpokenNoPlayOverlay(production: model.audioEditor.production,
             presentation: model.presentationTimeline, start: model.waveformStartSeconds,
-            duration: model.waveformDurationSeconds, enabled: model.listening.usesProductionMix && !model.isSourceTimePreview)
+            duration: model.waveformDurationSeconds, enabled: !model.isPreviewingRecordings)
     }
 
     private var overlay: some View {
@@ -905,7 +905,7 @@ struct AlignmentWaveformView: View {
                     }
                 }
                 if !model.trackEnabled(track.id) {
-                    Label("Not heard (Solo/Mute)", systemImage: "speaker.slash")
+                    Label("Muted in previews", systemImage: "speaker.slash")
                         .wwFont(.caption).foregroundStyle(.secondary)
                 }
                 if headerComponents.contains(.timing) { inlineMatchControls(for: track) }
@@ -1084,10 +1084,9 @@ struct AlignmentWaveformView: View {
         }
         if layout == .speakersOnly {
             Toggle("Solo Recording", isOn: Binding(
-                get: { model.listening.playback.soloed.contains(.source(track.id)) },
+                get: { model.listening.explicitSolos.contains(.source(track.id)) },
                 set: {
-                    model.listening.playback.setSoloed($0, scope: .source(track.id))
-                    model.refreshListeningGains()
+                    model.setSoloed($0, scope: .source(track.id))
                 }
             ))
             Toggle("Mute Recording", isOn: Binding(

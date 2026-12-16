@@ -96,7 +96,7 @@ struct MixerConsoleRack: View {
             }
         }
         .disabled(!canEdit)
-        .opacity(presentation.usesProductionMix ? 1 : 0.4)
+        .opacity(presentation.isPreviewing ? 0.4 : 1)
         .accessibilityElement(children: .contain).accessibilityLabel("Insert effects")
     }
 

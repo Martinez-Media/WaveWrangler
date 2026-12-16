@@ -129,8 +129,9 @@ final class AudioClipEditorUITests: XCTestCase {
         XCTAssertEqual(audioName.label, "Ambience")
         let controls = app.descendants(matching: .any)["alignment.waveforms.controls"]
         XCTAssertTrue(controls.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["ww.controlBar.listeningMode"].isHittable)
-        XCTAssertTrue(app.buttons["alignment.waveforms.transport.play"].isEnabled)
+        let play = app.buttons["alignment.waveforms.transport.play"]
+        XCTAssertTrue(play.isHittable && play.isEnabled)
+        XCTAssertTrue(app.textFields["ww.mixer.strip.master.gain"].isEnabled)
         app.buttons["ww.bottomPane.detachMixer"].click()
         let mixer = app.windows["ww.mixer.window"]
         XCTAssertTrue(mixer.waitForExistence(timeout: 5))
@@ -193,12 +194,9 @@ final class AudioClipEditorUITests: XCTestCase {
         XCTAssertTrue(wait { !mixer.exists })
         XCTAssertEqual(app.textFields["alignment.waveforms.playhead"].frame.minY, top.minY, accuracy: 1)
         playProductionMix(in: app)
-        XCTAssertTrue(wait {
-            (app.descendants(matching: .any)["ww.controlBar.listeningMode"].value as? String) == "Production Mix"
-        }, app.debugDescription)
-        XCTAssertTrue(wait { app.buttons["alignment.waveforms.transport.play"].label == "Pause" }, app.debugDescription)
-        app.buttons["alignment.waveforms.transport.play"].click()
-        XCTAssertTrue(app.descendants(matching: .any)["ww.controlBar.listeningMode"].isHittable)
+        let play = app.buttons["alignment.waveforms.transport.play"]
+        play.click()
+        XCTAssertTrue(wait { play.label == "Play" && play.isHittable })
         XCTAssertEqual(app.textFields["alignment.waveforms.playhead"].frame.minY, top.minY, accuracy: 1)
         XCTAssertEqual(clips(app).count, 1)
     }

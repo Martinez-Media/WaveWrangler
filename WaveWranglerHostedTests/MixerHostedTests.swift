@@ -444,7 +444,10 @@ struct MixerHostedTests {
         defer { f.close() }
         let owner = owner(f), presentation = owner.state.mixerPresentation
         let before = f.document.store.residentModel
-        f.model.playEnabledTracks(interval: 0...2, repeatInterval: false)
+        f.model.setTrack(f.target, enabled: true)
+        f.model.setSoloed(true, scope: .source(f.target))
+        f.model.playTransport(interval: 0...2)
+        #expect(f.model.activePreview == .solo && !f.model.isSourceTimePreview)
         defer { f.model.stopAudition() }
         try await wait(f.model.lastError ?? f.model.auditionLabel) {
             f.model.sourceConsoleMeters.levels[.master]?.contains { $0.peakDB > -60 } == true
@@ -464,9 +467,14 @@ struct MixerHostedTests {
         f.model.stopAudition()
         let stopped = presentation.consoleMeters.levels
         #expect(stopped.isEmpty)
-        f.model.selectProductionMix()
         let restored = presentation.canEditMix
         #expect(restored)
+        f.model.setSoloed(false, scope: .source(f.target))
+        f.model.listening.selection = 0...0.5
+        f.model.playSelection()
+        #expect(f.model.hasProductionPlayback)
+        try await wait { !f.model.canStopAudition }
+        #expect(f.model.productionPlayheadSeconds == 0.5)
     }
 
     @Test func trackScrollerPersistsOnlyWhenStripsOverflow() async throws {
@@ -629,7 +637,6 @@ struct MixerHostedTests {
 
     func ready(durationSeconds: Int = 4) async throws -> AlignmentWaveformRetentionHostedTests.Fixture {
         let f = try await AlignmentWaveformRetentionHostedTests().fixture(cleanupPrimaries: 1, durationSeconds: durationSeconds)
-        f.model.selectProductionMix()
         f.model.placeGroupsAtSourceTime()
         try await wait { !f.model.isWorking && f.document.verifiedModel == f.document.store.residentModel
             && !f.model.isLoadingWaveforms && !f.model.waveformNeedsRefreshAfterSave }
@@ -949,17 +956,17 @@ struct MixerHostedTests {
         #expect(remainingPosition == 5 && presentation.insertRowCount == 7)
     }
 
-    @Test func productionListeningIsExplicitAndSharesTheExistingTransportWhenDetached() async throws {
+    @Test func normalPlaySharesTheExistingProductionTransportWhenDetached() async throws {
         let f = try await ready()
         defer { f.close() }
         let presentation = owner(f).state.mixerPresentation
         let before = f.document.store.residentModel, diagnostic = f.model.listening.playback
         presentation.detach()
         #expect(!f.model.canStopAudition)
-        f.model.playProductionMix(interval: 0...2)
+        f.model.playTransport(interval: 0...2)
         try await wait(f.model.auditionLabel) { f.model.isAuditioning || f.model.lastError != nil }
         try #require(f.model.isAuditioning, "\(f.model.auditionLabel), \(f.model.lastError ?? "")")
-        #expect(f.model.listeningMode == .productionMix)
+        #expect(f.model.hasProductionPlayback)
         try await wait { !f.model.mixer.consoleMeters.levels.isEmpty }
         presentation.setFader(-12, bus: .master)
         presentation.controller?.masterMuted = true

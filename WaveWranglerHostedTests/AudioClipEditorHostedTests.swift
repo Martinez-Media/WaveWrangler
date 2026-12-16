@@ -128,10 +128,6 @@ struct AudioClipEditorHostedTests {
         let reopened = try ShowPackageCoder().decode(bytes)
         #expect(reopened.payload == after)
         #expect(try Data(contentsOf: f.file) == original)
-        f.model.selectSourceAudition()
-        #expect(!f.model.listening.usesProductionMix)
-        f.model.selectProductionMix()
-        #expect(f.model.listening.usesProductionMix)
         #expect(!f.model.isSourceTimePreview)
         #expect(try f.model.displayClockSeconds(at: -0.5, clock: .episode) == 0)
         #expect(try f.model.displayClockSeconds(at: -0.5, clock: .timeline) == -0.5)
@@ -448,8 +444,8 @@ struct AudioClipEditorHostedTests {
         #expect(f.editor.importer.error?.contains("changed") == true)
     }
 
-    @Test(arguments: [-0.5, 0, 0.5], [false, true])
-    func stoppedTransportReturnsToEpisodeStartNotViewport(start: Double, sourceAudition: Bool) async throws {
+    @Test(arguments: [-0.5, 0, 0.5])
+    func stoppedTransportReturnsToEpisodeStartNotViewport(start: Double) async throws {
         let f = try await fixture()
         defer { f.close() }
         _ = try await imported(f)
@@ -457,8 +453,6 @@ struct AudioClipEditorHostedTests {
         f.editor.refresh()
         let frames = try #require(f.editor.production?.episodeFrames)
         #expect(Double(frames.lowerBound) / 48_000 == start)
-        if sourceAudition { f.model.selectSourceAudition() }
-        else { f.model.selectProductionMix() }
         f.model.waveformStartSeconds = -10
         f.model.seekEnabledTracks(to: 0.75)
         f.model.stopEnabledTracks()
@@ -467,30 +461,28 @@ struct AudioClipEditorHostedTests {
         #expect(!f.model.canStopAudition)
         f.model.stopEnabledTracks()
         #expect(f.model.waveformPlayheadSeconds == start)
-        #expect(f.model.listening.usesProductionMix == !sourceAudition)
     }
 
-    @Test func productionChoiceSurvivesPauseSeekLayoutSelectionAndProgramOutro() async throws {
+    @Test func productionPlaybackSurvivesPauseSeekLayoutSelectionAndProgramOutro() async throws {
         let f = try await fixture()
         defer { f.close() }
         let clip = try await imported(f)
         f.editor.select(clip.clip.id)
         f.editor.moveSelected(start: "2", track: clip.clip.track)
         f.model.waveformPlayheadSeconds = 2
-        f.model.playProductionMix()
+        f.model.playTransport()
         try await wait { f.model.isAuditioning || !f.model.isPreparingAudition }
         try #require(f.model.isAuditioning, Comment(rawValue: f.model.lastError ?? f.model.auditionLabel))
-        try #require(f.model.listening.usesProductionMix)
-        #expect(f.model.listeningMode == .productionMix)
+        #expect(f.model.hasProductionPlayback)
         f.model.pauseEnabledTracks()
         f.model.seekEnabledTracks(to: 2.1)
         for layout in AlignmentWaveformLayout.allCases { f.model.listening.workspace.layout = layout }
         f.editor.select(clip.clip.id)
-        #expect(f.model.listening.usesProductionMix && !f.model.canStopAudition)
+        #expect(f.model.activePreview == nil && !f.model.canStopAudition)
         f.model.playTransport()
         try await wait { f.model.isAuditioning || !f.model.isPreparingAudition }
         try #require(f.model.isAuditioning, Comment(rawValue: f.model.lastError ?? f.model.auditionLabel))
-        #expect(f.model.listeningMode == .productionMix)
+        #expect(f.model.hasProductionPlayback)
         f.model.stopEnabledTracks()
         let stopped = f.model.waveformPlayheadSeconds
         #expect(stopped >= 2.1)
@@ -501,9 +493,6 @@ struct AudioClipEditorHostedTests {
         let expected = f.model.presentationTimeline.displayTime(forProgramTime: Double(start) / 48_000)
         #expect(f.model.waveformPlayheadSeconds == expected)
         #expect(f.model.auditionPlayheadSeconds == expected)
-        #expect(f.model.listening.usesProductionMix)
-        f.model.selectSourceAudition()
-        #expect(!f.model.listening.usesProductionMix)
     }
 
     @Test func droppedSequentialBatchUsesReviewOrderAndExactDurationsWithOneUndo() async throws {

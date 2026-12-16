@@ -317,11 +317,9 @@ struct ReviewPanelHostedTests {
         #expect(cleanup.error != nil && f.document.store.residentModel == retained)
     }
 
-    @Test(arguments: [false, true])
-    func rowAuditionPlaysCurrentBoundsAndCutAudioWithoutEditingTheDocument(_ productionMix: Bool) async throws {
+    @Test func rowAuditionPlaysCurrentBoundsAndCutAudioWithoutEditingTheDocument() async throws {
         let (f, cleanup, _) = try await fixture()
         defer { cleanup.cancel(); f.close() }
-        f.model.listening.usesProductionMix = productionMix
         let detected = try #require(cleanup.fillerReviews.first)
         cleanup.resizeReviewInterval(detected.id, expanding: true)
         let review = try #require(cleanup.selectedFiller)
@@ -334,9 +332,7 @@ struct ReviewPanelHostedTests {
         let auditionTime = try #require(cleanup.reviewPlaybackAlignedTime)
         #expect(auditionTime >= review.bounds.alignedStart && auditionTime < review.bounds.alignedEnd)
         try await wait { !f.model.canStopAudition }
-        let expected = productionMix ? "Production mix reached the end of the selected program."
-            : "Finished selection audition."
-        #expect(f.model.auditionLabel == expected)
+        #expect(f.model.auditionLabel == "Production mix reached the end of the selected program.")
         #expect(abs(f.model.waveformPlayheadSeconds - review.bounds.alignedEnd) < 1 / 48_000)
         #expect(f.document.store.residentModel == before)
         cleanup.autoCutReviewRow(review.id)

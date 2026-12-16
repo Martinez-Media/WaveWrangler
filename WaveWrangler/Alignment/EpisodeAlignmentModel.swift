@@ -19,6 +19,7 @@ final class EpisodeAlignmentModel {
     var selection: RecordingEpochID? {
         didSet {
             if selection != oldValue {
+                sourcePlayheadEpoch = nil
                 selectedMatchSpeaker = nil
                 selectedMatchOption = nil
                 analysisStates = [:]
@@ -190,6 +191,7 @@ final class EpisodeAlignmentModel {
     private(set) var isAuditioning = false
     private(set) var isPreparingAudition = false
     private(set) var auditionPlayheadSeconds = 0.0
+    private var sourcePlayheadEpoch: RecordingEpochID?
     var auditionStartSeconds = 0.0
     var auditionDurationSeconds = 5.0
     var editorRequest: AlignmentEditorRequest?
@@ -241,7 +243,7 @@ final class EpisodeAlignmentModel {
     }
     var reviewPlaybackAlignedTime: Double? {
         let displayTime = waveformPlayheadSeconds
-        guard isAuditioning, listeningMode != .sourceTimePreview else { return nil }
+        guard isAuditioning, !isSourceTimePreview, activePreview != .alignment else { return nil }
         if auditionUsesOriginalTime { return audioPlayback.clock?.playhead() }
         return presentationTimeline.originalTime(forDisplayTime: displayTime)
     }
@@ -475,8 +477,14 @@ final class EpisodeAlignmentModel {
     let mixer: EpisodeMixerController
     let audioEditor: AudioClipEditorModel
     var mixerStore: ShowDocumentStore? { document?.store }
-    enum ListeningMode { case sourceAudition, sourceTimePreview, productionMix }
-    private(set) var listeningMode: ListeningMode = .sourceAudition
+    enum Preview: String {
+        case solo = "Solo Preview"
+        case cut = "Cut Preview"
+        case alignment = "Alignment Preview"
+        case recordings = "Recording Preview"
+    }
+    private(set) var activePreview: Preview?
+    var hasProductionPlayback: Bool { canStopAudition && activePreview == nil }
     private(set) var sourceTimePreviewSource: SourceID?
     private(set) var sourceConsoleMeters = MixerConsoleSnapshot()
     private(set) var sourceMetersUpdatedAt = Date()
@@ -906,7 +914,7 @@ final class EpisodeAlignmentModel {
         refreshListeningGains()
     }
     func setSoloed(_ soloed: Bool, scope: EpisodePlaybackScope) {
-        listening.playback.setSoloed(soloed, scope: scope)
+        listening.setSoloed(soloed, scope: scope)
         refreshListeningGains()
     }
     func muteNonPrimaryTracks() {
@@ -922,6 +930,10 @@ final class EpisodeAlignmentModel {
         refreshListeningGains()
     }
     func refreshListeningGains() {
+        if activePreview == .solo, listening.explicitSolos.isEmpty {
+            pauseEnabledTracks()
+            return
+        }
         if transportTask != nil { refreshTransportGains() }
     }
     func speakerAppearance(_ speaker: SpeakerID) -> SpeakerAppearance {
@@ -978,10 +990,8 @@ final class EpisodeAlignmentModel {
     }
 
     func restoreListeningChoices() {
-        guard let previous = listening.previousPlayback else { return }
-        listening.playback = previous
-        if let episode = document?.store.residentModel.episode(episodeID) { listening.playback.retainScopes(in: episode) }
-        listening.previousPlayback = nil
+        guard let episode = document?.store.residentModel.episode(episodeID) else { return }
+        listening.restoreListeningChoices(in: episode)
         refreshListeningGains()
     }
     var canMoveGroup: Bool {
@@ -1774,6 +1784,7 @@ final class EpisodeAlignmentModel {
             return false
         }
         if canStopAudition { stopAudition() }
+        sourcePlayheadEpoch = nil
         waveformPlayheadSeconds = time
         auditionPlayheadSeconds = time
         return true
@@ -1861,10 +1872,10 @@ final class EpisodeAlignmentModel {
     func playSelection(context: Double = 0) {
         guard let interval = listening.auditionRange(context: context, within: waveformAuditionBounds) else {
             auditionLabel = "Select an interval that overlaps available media."
+            lastError = auditionLabel
             return
         }
-        if listening.usesProductionMix { playProductionMix(interval: interval, repeating: false) }
-        else { playEnabledTracks(interval: interval, repeatInterval: false) }
+        playTransport(interval: interval)
     }
 
     var hasActiveSelection: Bool {
@@ -1886,25 +1897,29 @@ final class EpisodeAlignmentModel {
         }
     }
 
-    func playTransport() {
-        if listening.usesProductionMix { playProductionMix() }
-        else { playEnabledTracks() }
+    func playTransport(interval: ClosedRange<Double>? = nil) {
+        let repeatInterval: Bool? = interval == nil ? nil : false
+        if listening.explicitSolos.isEmpty {
+            playProductionMix(interval: interval, repeating: repeatInterval)
+        } else {
+            playEnabledTracks(interval: interval, repeatInterval: repeatInterval, preview: .solo)
+        }
     }
 
-    func selectSourceAudition() {
-        stopAudition()
-        listening.selectListeningMode(productionMix: false)
-        listeningMode = .sourceAudition
+    private var displayedPreview: Preview? {
+        if canStopAudition { return activePreview }
+        return listening.explicitSolos.isEmpty ? nil : .solo
     }
 
-    func selectProductionMix() {
-        stopAudition()
-        listening.selectListeningMode(productionMix: true)
-        listeningMode = .productionMix
+    var isPreviewingRecordings: Bool { displayedPreview != nil }
+    var previewTitle: String? { displayedPreview?.rawValue }
+    var previewClockTitle: String? {
+        guard displayedPreview != nil else { return nil }
+        return isSourceTimePreview ? "Source Time" : "Preview Time"
     }
 
     func displayClockSeconds(at displayTime: Double, clock: EpisodeClock) throws -> Double? {
-        if !listening.usesProductionMix { return displayTime }
+        if displayedPreview != nil { return displayTime }
         guard let program = presentationTimeline.programTime(forDisplayTime: displayTime),
               let production = audioEditor.production else { return nil }
         let frame = try AudioClipEditorModel.programFrame(program)
@@ -1914,7 +1929,7 @@ final class EpisodeAlignmentModel {
     func seekDisplayClock(_ text: String, clock: EpisodeClock) {
         do {
             let seconds = try EpisodeTimeDisplay.parse(text)
-            if !listening.usesProductionMix { seekEnabledTracks(to: seconds); return }
+            if displayedPreview != nil { seekEnabledTracks(to: seconds); return }
             guard let production = audioEditor.production else { throw EpisodeProductionError.staleComposition }
             let frame = Int64((seconds * 48_000).rounded())
             guard let program = try production.programFrame(atClockFrame: frame, clock: clock) else {
@@ -1927,12 +1942,16 @@ final class EpisodeAlignmentModel {
     }
 
     var waveformAuditionBounds: ClosedRange<Double> {
-        if listening.usesProductionMix, let frames = audioEditor.production?.episodeFrames {
+        if displayedPreview == nil, let frames = audioEditor.production?.episodeFrames {
             let first = presentationTimeline.displayTime(forProgramTime: Double(frames.lowerBound) / 48_000)
             let end = presentationTimeline.displayTime(forProgramTime: Double(frames.upperBound) / 48_000)
             return first...end
         }
-        if let track = sourceTimeSoloTrack {
+        return previewBounds(sourceTimeTrack: displayedPreview == .solo ? sourceTimeSoloTrack : nil)
+    }
+
+    private func previewBounds(sourceTimeTrack: AlignmentWaveformTrack?) -> ClosedRange<Double> {
+        if let track = sourceTimeTrack {
             return 0...max(0.1, Double(track.envelope.totalFrames) / Double(track.envelope.sampleRate))
         }
         return waveformOverviewExtent(mappedOnly: true) ?? 0...max(0.1, enabledTimelineEnd)
@@ -1948,22 +1967,20 @@ final class EpisodeAlignmentModel {
     }
 
     private var sourceTimeSoloTrack: AlignmentWaveformTrack? {
-        let enabled = enabledSources
-        guard enabled.count == 1, let source = enabled.first, !sourceHasAcceptedTiming(source) else { return nil }
+        guard listening.explicitSolos.count == 1, case let .source(source)? = listening.explicitSolos.first,
+              !sourceHasAcceptedTiming(source), enabledSources == [source] else { return nil }
         return waveformTracks.first { $0.id == source }
     }
 
     var isSourceTimePreview: Bool {
-        canStopAudition ? listeningMode == .sourceTimePreview
-            : !listening.usesProductionMix && sourceTimeSoloTrack != nil
+        canStopAudition ? sourceTimePreviewSource != nil : sourceTimeSoloTrack != nil
     }
 
-    /// Production is the default transport mode. Source Solo/Mute and comparison layouts never
-    /// change its recipe. Source Audition explicitly opts into diagnostic original listening.
-    func playProductionMix(interval: ClosedRange<Double>? = nil, repeating: Bool? = nil) {
+    /// Production never inherits recording preview gains or falls back to unprocessed recordings.
+    func playProductionMix(interval: ClosedRange<Double>? = nil, repeating: Bool? = nil,
+                           repeatWhile: (@MainActor @Sendable () -> Bool)? = nil) {
         guard !refusePlaybackDuringExport() else { return }
         let startup = ProductionPlaybackStartup()
-        listening.usesProductionMix = true
         adoptCachedPresentation()
         stopAudition()
         guard let document, let episode = document.store.residentModel.episode(episodeID) else { return }
@@ -1978,7 +1995,7 @@ final class EpisodeAlignmentModel {
         }
         let generation = auditionGeneration
         lastError = nil
-        listeningMode = .productionMix
+        sourcePlayheadEpoch = nil
         isPreparingAudition = true
         auditionLabel = "Preparing the production mix."
         let requestedRange = interval
@@ -1987,6 +2004,9 @@ final class EpisodeAlignmentModel {
         transportTask = Task { [weak self] in
             guard let self else { return }
             do {
+                guard !episode.speakerAssignments.isEmpty || episode.audioArrangement?.clips.isEmpty == false else {
+                    throw MixerFailure.invalidRecipe("Confirm a Primary or add an audio clip to play the mix. To preview a recording, use Solo")
+                }
                 let compositionStarted = ContinuousClock.now
                 let session = PlaybackVerification(startup: startup)
                 defer { session.finish() }
@@ -1997,21 +2017,24 @@ final class EpisodeAlignmentModel {
                 guard let extent = production.episodeFrames else { throw MixerFailure.invalidRecipe("the episode is empty") }
                 let timeline = production.composition.timeline
                 let rate = Double(AudioArrangement.frameRate)
-                guard let position = presentationTimeline.programTime(forDisplayTime: waveformPlayheadSeconds) else {
-                    throw ManualCutReviewFailure(reason: "Removed dialogue in Show cut is review-only. Hide the cut or choose a production position before playing the mix.")
-                }
+                let first = Double(extent.lowerBound) / rate
                 let end = Double(extent.upperBound) / rate
-                var interval = requestedRange
-                if let requested = interval {
+                let start: Double
+                let last: Double
+                if let requested = requestedRange {
                     guard let lo = presentationTimeline.programTime(forDisplayTime: requested.lowerBound),
                           let hi = presentationTimeline.programTime(forDisplayTime: requested.upperBound) else {
                         throw ManualCutReviewFailure(reason: "The production selection includes review-only removed audio.")
                     }
-                    interval = lo...hi
+                    start = max(first, lo)
+                    last = min(end, hi)
+                } else {
+                    guard let position = presentationTimeline.programTime(forDisplayTime: waveformPlayheadSeconds) else {
+                        throw ManualCutReviewFailure(reason: "Removed dialogue in Show cut is review-only. Hide the cut or choose a production position before playing the mix.")
+                    }
+                    start = max(first, position >= end ? first : position)
+                    last = end
                 }
-                let first = Double(extent.lowerBound) / rate
-                let start = max(first, interval?.lowerBound ?? (position >= end ? first : position))
-                let last = min(end, interval?.upperBound ?? end)
                 let schedule = try AlignedAuditionSchedule(startSeconds: start, endSeconds: last)
                 let frames = schedule.firstFrame..<schedule.endFrame
                 let bounds = requestedRange == nil ? extent : frames
@@ -2021,6 +2044,7 @@ final class EpisodeAlignmentModel {
                 productionTimeline = timeline
                 let prepared = try mixer.makePlayback(output: audioPlayback, session: session)
                 @MainActor func currentCycle() throws -> Range<Int64>? {
+                    if repeating == true, repeatWhile?() == false { return nil }
                     let range = repeating == true ? requestedRange
                         : (permitsCycle && listening.cycleEnabled ? listening.cycleRange : nil)
                     return try productionCycleFrames(range, within: bounds)
@@ -2035,7 +2059,7 @@ final class EpisodeAlignmentModel {
                             isAuditioning = true
                             isPreparingAudition = false
                             mixer.publishPlaybackMeters(at: playback.linearClock?.playhead() ?? clock.playhead())
-                            auditionLabel = "Playing the production mix; source audition choices are unchanged."
+                            auditionLabel = "Playing the production mix."
                             productionPlayheadSeconds = clock.playhead()
                             waveformPlayheadSeconds = waveformTime(atProgramTime: clock.playhead())
                             followPlayheadIfNeeded()
@@ -2063,7 +2087,6 @@ final class EpisodeAlignmentModel {
                 guard generation == auditionGeneration else { return }
                 stopPlayback(updatePlayhead: true)
                 transportTask = nil
-                isPreparingAudition = false
                 mixer.fail(error)
                 lastError = error.localizedDescription
                 auditionLabel = "Production playback stopped: \(error.localizedDescription). No substitute audio was played."
@@ -2083,15 +2106,21 @@ final class EpisodeAlignmentModel {
     }
 
     func playEnabledTracks(interval: ClosedRange<Double>? = nil, repeatInterval: Bool? = nil,
-                           repeatWhile: (@MainActor @Sendable () -> Bool)? = nil, applyingCuts: Bool = true) {
+                           repeatWhile: (@MainActor @Sendable () -> Bool)? = nil, applyingCuts: Bool = true,
+                           preview: Preview = .recordings) {
         guard !refusePlaybackDuringExport() else { return }
         let startup = ProductionPlaybackStartup()
-        listening.usesProductionMix = false
         adoptCachedPresentation()
-        let sourceTimeTrack = sourceTimeSoloTrack
+        let sourceTimeTrack = preview == .cut ? nil : sourceTimeSoloTrack
         let usesCuts = applyingCuts && sourceTimeTrack == nil
         let timebase: AlignmentRuntime.AuditionTimebase = sourceTimeTrack == nil ? .acceptedTimeline : .sourceTime
-        guard let document, !enabledSources.isEmpty,
+        let enabled = enabledSources
+        guard !enabled.isEmpty else {
+            auditionLabel = "No recordings are audible. Unmute a soloed recording or clear Solo."
+            lastError = auditionLabel
+            return
+        }
+        guard let document,
               loadedWaveformGeneration == document.store.modelGeneration,
               loadedWaveformMap != nil || sourceTimeTrack != nil,
               groupDraftMilliseconds == 0, pendingWaveformMove == nil,
@@ -2099,13 +2128,14 @@ final class EpisodeAlignmentModel {
               waveformPlayheadSeconds >= -86_400
         else {
             auditionLabel = "Solo an untimed recording to hear its original source time, or apply timing to play aligned tracks."
+            lastError = auditionLabel
             return
         }
         guard timingIsVerified(document.store.residentModel) else {
             auditionLabel = "Timing is not verified on disk yet. Save the show before playing aligned audio."
+            lastError = auditionLabel
             return
         }
-        let enabled = enabledSources
         let timed = playableWaveformSources
         let sources = sourceTimeTrack.map { [$0.id] } ?? enabled.filter { timed.contains($0) }
         let availableSources = sources
@@ -2113,11 +2143,13 @@ final class EpisodeAlignmentModel {
         let adaptiveSources = Set(loadedWaveformEpisode?.alignment?.acceptedMap?.sourceCorrections?.map(\.source) ?? [])
         guard !sources.isEmpty else {
             auditionLabel = "No enabled track has accepted timing. Set timing manually or enable a timed track."
+            lastError = auditionLabel
             return
         }
         let requestedRange = interval
         let permitsCycle = interval == nil && repeatInterval != false
-        let auditionBounds = usesCuts || sourceTimeTrack != nil ? waveformAuditionBounds : manualCutBounds ?? waveformAuditionBounds
+        let previewRange = previewBounds(sourceTimeTrack: sourceTimeTrack)
+        let auditionBounds = usesCuts || sourceTimeTrack != nil ? previewRange : manualCutBounds ?? previewRange
         let sourceTimeEnd = sourceTimeTrack.map { Double($0.envelope.totalFrames) / Double($0.envelope.sampleRate) }
         let timelineEnd = sourceTimeEnd ?? timelineEnd(for: Set(enabled), applyingCuts: usesCuts)
         let requestedPosition = requestedRange.map { max(auditionBounds.lowerBound, $0.lowerBound) }
@@ -2125,12 +2157,15 @@ final class EpisodeAlignmentModel {
         let firstPosition = sourceTimeTrack == nil ? requestedPosition : max(0, requestedPosition)
         let lastPosition = min(timelineEnd, requestedRange?.upperBound ?? timelineEnd)
         guard firstPosition.isFinite, lastPosition.isFinite, firstPosition < lastPosition else {
-            auditionLabel = "Choose a playhead time covered by an enabled track with accepted timing."
+            auditionLabel = "Choose a playhead time covered by the recording preview."
+            lastError = auditionLabel
             return
         }
         let omitted = enabled.count - sources.count
         stopAudition()
-        listeningMode = sourceTimeTrack == nil ? .sourceAudition : .sourceTimePreview
+        lastError = nil
+        sourcePlayheadEpoch = nil
+        activePreview = preview
         sourceTimePreviewSource = sourceTimeTrack?.id
         auditionUsesOriginalTime = !usesCuts && sourceTimeTrack == nil
         let snapshot = document.store.residentModel
@@ -2148,7 +2183,6 @@ final class EpisodeAlignmentModel {
             }
             catch {
                 stopPlayback(updatePlayhead: false)
-                isPreparingAudition = false
                 transportTask = nil
                 lastError = AlignmentPresentation.errorDescription(error)
                 auditionLabel = "Playback unavailable: \(error.localizedDescription)"
@@ -2220,7 +2254,6 @@ final class EpisodeAlignmentModel {
                 guard generation == auditionGeneration else { return }
                 stopPlayback(updatePlayhead: true)
                 transportTask = nil
-                isPreparingAudition = false
                 if error is CancellationError {
                     auditionLabel = "Playback canceled or media inputs changed. No substitute audio was played."
                 } else {
@@ -2232,8 +2265,8 @@ final class EpisodeAlignmentModel {
             guard generation == auditionGeneration else { return }
             stopPlayback(updatePlayhead: true)
             transportTask = nil
-            waveformPlayheadSeconds = auditionPlayheadSeconds
             waveformPlayheadSeconds = usesCuts || sourceTimeTrack != nil ? end : cutTimeline.editedTime(forAlignedTime: end)
+            auditionPlayheadSeconds = waveformPlayheadSeconds
             auditionLabel = sourceTimeTrack != nil ? "Finished original source-time audition. No timing was applied." : requestedRange == nil
                 ? "Playback reached the end of the available timeline." : "Finished selection audition."
         }
@@ -2261,10 +2294,7 @@ final class EpisodeAlignmentModel {
             return
         }
         let upper = waveformNavigationEndSeconds == 0 ? 86_400 : min(86_400, waveformNavigationEndSeconds)
-        let lower = listening.usesProductionMix ? waveformAuditionBounds.lowerBound : manualCutBounds.map {
-            presentationTimeline.editedTime(forAlignedTime: $0.lowerBound)
-        }
-            ?? waveformAuditionBounds.lowerBound
+        let lower = waveformAuditionBounds.lowerBound
         seekEnabledTracks(to: max(lower, min(upper, waveformPlayheadSeconds + seconds)))
     }
 
@@ -2277,6 +2307,7 @@ final class EpisodeAlignmentModel {
         }
         let wasPlaying = canStopAudition
         stopAudition()
+        sourcePlayheadEpoch = nil
         waveformPlayheadSeconds = seconds
         auditionPlayheadSeconds = seconds
         if seconds < waveformStartSeconds || seconds > waveformStartSeconds + waveformDurationSeconds,
@@ -2304,6 +2335,7 @@ final class EpisodeAlignmentModel {
         let channel = waveformAuditionChannel
         auditionGeneration += 1
         let generation = auditionGeneration
+        activePreview = .alignment
         isPreparingAudition = true
         auditionLabel = "Preparing an aligned reference/target comparison. Nothing is exported."
         auditionTask = Task { [weak self] in
@@ -2398,7 +2430,7 @@ final class EpisodeAlignmentModel {
     }
     var canStopAudition: Bool { isPreparingAudition || isAuditioning }
     var canPlaceAnchorAtPlayhead: Bool {
-        canCorrect && listeningMode != .productionMix && !isAuditioning && selectedAnchors.count >= 2
+        canCorrect && sourcePlayheadEpoch == selection && !canStopAudition && selectedAnchors.count >= 2
             && alignedTime(atSourceSeconds: auditionPlayheadSeconds) != nil
     }
     var selectedAnchors: [AlignmentAnchorRow] {
@@ -2503,6 +2535,7 @@ final class EpisodeAlignmentModel {
             if let time = region.nearestSourceSeconds {
                 auditionStartSeconds = time
                 auditionPlayheadSeconds = time
+                sourcePlayheadEpoch = selection
             }
         default:
             break
@@ -2637,6 +2670,7 @@ final class EpisodeAlignmentModel {
         stopAudition()
         let snapshot = document.store.residentModel
         let generation = auditionGeneration
+        activePreview = .alignment
         isPreparingAudition = true
         auditionLabel = "Preparing the selected internal audition range. Nothing is exported."
         auditionTask = Task { [weak self] in
@@ -2666,6 +2700,7 @@ final class EpisodeAlignmentModel {
                     throw CancellationError()
                 }
                 try play(clip)
+                sourcePlayheadEpoch = epoch
                 try Task.checkCancellation()
                 isAuditioning = true
                 auditionLabel = "Auditioning the selected source region as an internal check. Nothing is exported."
@@ -2673,6 +2708,7 @@ final class EpisodeAlignmentModel {
                 if generation == auditionGeneration { stopPlayback(updatePlayhead: true) }
             } catch {
                 guard generation == auditionGeneration else { return }
+                stopPlayback(updatePlayhead: false)
                 lastError = AlignmentPresentation.errorDescription(error)
                 auditionLabel = (error as? LocalizedError)?.errorDescription
                     ?? "Audition unavailable for this source."
@@ -2714,6 +2750,7 @@ final class EpisodeAlignmentModel {
                 waveformStartSeconds = alignedStart.map(presentation.editedTime(forAlignedTime:))
                     ?? insertedStart ?? priorProgramStart.map(presentation.displayTime(forProgramTime:)) ?? waveformStartSeconds
             }
+            sourcePlayheadEpoch = nil
             auditionPlayheadSeconds = waveformPlayheadSeconds
             listening.selection = nil
             listening.cycleRange = nil
@@ -3456,7 +3493,7 @@ final class EpisodeAlignmentModel {
     func stopAudition() {
         auditionGeneration += 1
         transportTask?.cancel()
-        if listeningMode == .productionMix, let transportTask {
+        if activePreview == nil, let transportTask {
             runtime.productionRetirements.retire(transportTask)
         }
         transportTask = nil
@@ -3464,7 +3501,6 @@ final class EpisodeAlignmentModel {
         transportProgressTask = nil
         auditionTask?.cancel()
         auditionTask = nil
-        isPreparingAudition = false
         auditionStopTask?.cancel()
         auditionStopTask = nil
         stopPlayback(updatePlayhead: true)
@@ -3473,7 +3509,7 @@ final class EpisodeAlignmentModel {
     private func stopPlayback(updatePlayhead: Bool) {
         if updatePlayhead, let clock = audioPlayback.clock {
             let time = clock.playhead()
-            if listeningMode == .productionMix, productionTimeline != nil {
+            if productionTimeline != nil {
                 productionPlayheadSeconds = time
                 auditionPlayheadSeconds = waveformTime(atProgramTime: time)
             } else {
@@ -3482,6 +3518,7 @@ final class EpisodeAlignmentModel {
         }
         sourcePlayback?.cancel()
         sourcePlayback = nil
+        activePreview = nil
         sourceTimePreviewSource = nil
         audioPlayback.stop()
         sourceConsoleMeters = MixerConsoleSnapshot()
@@ -3491,6 +3528,7 @@ final class EpisodeAlignmentModel {
         transportProgressTask = nil
         productionTimeline = nil
         transportUnavailable.removeAll()
+        isPreparingAudition = false
         isAuditioning = false
         auditionUsesOriginalTime = false
         auditionLabel = "Audition stopped at \(AlignmentPresentation.formatTime(auditionPlayheadSeconds))."
@@ -3573,9 +3611,10 @@ final class EpisodeAlignmentModel {
             throw MixerFailure.invalidRecipe("Playback is unavailable while this show's export is running.")
         }
         stopPlayback(updatePlayhead: false)
-        listeningMode = .sourceAudition
         let start = startSeconds ?? auditionStartSeconds
         try audioPlayback.play(clip, startSeconds: start)
+        activePreview = .alignment
+        sourcePlayheadEpoch = nil
         auditionPlayheadSeconds = start
         if automaticallyStop {
             auditionStopTask = Task { [weak self] in
@@ -3596,7 +3635,7 @@ final class EpisodeAlignmentModel {
     }
 
     private func refreshTransportGains() {
-        guard transportTask != nil, listeningMode != .productionMix else { return }
+        guard transportTask != nil, activePreview != nil else { return }
         let enabled = enabledSources
         sourcePlayback?.setEnabled(enabled)
         let pendingStarts = audioPlayback.pendingSources
@@ -3613,7 +3652,7 @@ final class EpisodeAlignmentModel {
                 && (!audioPlayback.preparedSources.contains($0) || pendingStarts.contains($0))
         }
         let audible = gains.values.filter { $0 > 0 }.count
-        if listeningMode == .sourceTimePreview {
+        if sourceTimePreviewSource != nil {
             auditionLabel = audible == 0
                 ? "Original source-time audition is muted. No alignment is assumed or saved."
                 : "Auditioning the solo recording in original source time, not aligned time. Other recordings are not mixed."

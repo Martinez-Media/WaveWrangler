@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class MixerUITests: XCTestCase {
-    private func launch(minimum: Bool = false, autosave: Bool = false) -> XCUIApplication {
+    private func launch(minimum: Bool = false, autosave: Bool = false, singlePrimary: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = [
@@ -16,13 +16,10 @@ final class MixerUITests: XCTestCase {
         ]
         if minimum { app.launchArguments += ["-WWUITestMixerOverflowFixture", "YES"] }
         if minimum { app.launchArguments += ["-WWUITestMinimumShowWindow", "YES"] }
+        if singlePrimary { app.launchArguments += ["-WWUITestSinglePrimaryFixture", "YES"] }
         app.launch()
         app.activate()
         XCTAssertTrue(app.buttons["ww.mixer.toggle"].waitForExistence(timeout: 20), app.debugDescription)
-        let mode = app.descendants(matching: .any)["ww.controlBar.listeningMode"].firstMatch
-        XCTAssertEqual(mode.value as? String, "Source Audition")
-        mode.click()
-        app.menuItems["ww.audioWorkspace.playMix"].click()
         return app
     }
 
@@ -173,6 +170,58 @@ final class MixerUITests: XCTestCase {
         XCTAssertTrue(wait { !mixer.exists }, "An auxiliary mixer must not outlive its originating editor.")
     }
 
+    func testDetachedMixerFollowsRecordingSoloPreviewAndReturnsToProduction() {
+        let app = launch(singlePrimary: true)
+        defer { app.terminate() }
+        let main = app.windows["ww.show.window"]
+        let workspace = main.scrollViews["ww.alignment.workspace"]
+        let solo = workspace.buttons["Solo synthetic-remote.wav"]
+        XCTAssertTrue(solo.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(solo.identifier.hasPrefix("ww.listening.solo.source."))
+        XCTAssertEqual(solo.value as? String, "Off")
+        XCUIElement.perform(withKeyModifiers: .option) { main.buttons["ww.mixer.toggle"].click() }
+        let mixer = app.windows["ww.mixer.window"]
+        XCTAssertTrue(mixer.waitForExistence(timeout: 5))
+        let gain = mixer.textFields["ww.mixer.strip.master.gain"]
+        let add = mixer.descendants(matching: .any)["ww.mixer.strip.master.add"]
+        let input = mixer.textFields.matching(NSPredicate(format: "identifier ENDSWITH '.inputGain'")).firstMatch
+        let peak = mixer.buttons["ww.mixer.strip.master.peak"]
+        XCTAssertTrue(wait { gain.exists && gain.isEnabled && add.exists && add.isEnabled })
+        // The generated recordings are below full scale. Only the production master should clip.
+        gain.click()
+        gain.typeKey("a", modifierFlags: .command)
+        gain.typeText("24")
+        gain.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(wait { (gain.value as? String).flatMap(Double.init) == 24 })
+        focusEpisodeWorkspace(in: app)
+        if !solo.isHittable { workspace.scroll(byDeltaX: 0, deltaY: -200) }
+        XCTAssertTrue(solo.isHittable)
+        solo.click()
+        XCTAssertEqual(solo.value as? String, "On")
+        let play = main.buttons["alignment.waveforms.transport.play"]
+        let stop = main.buttons["alignment.waveforms.transport.stop"]
+        play.click()
+        XCTAssertTrue(wait { (play.value as? String)?.hasPrefix("Playing 1 timed track") == true },
+                      "Explicit Solo of the backup must preview the recording, not the Host's Primary. \(app.debugDescription)")
+        let preview = main.staticTexts["ww.controlBar.preview"]
+        XCTAssertEqual(preview.value as? String ?? preview.label, "Solo Preview")
+        XCTAssertTrue(main.textFields["alignment.waveforms.playhead"].label.hasPrefix("Preview Time"))
+        XCTAssertTrue(wait { !gain.isEnabled && !add.isEnabled })
+        XCTAssertTrue(input.isEnabled, "Recording input gain remains available during a Solo preview.")
+        XCTAssertTrue(wait { (peak.value as? String)?.hasPrefix("Held peak ") == true })
+        XCTAssertTrue((peak.value as? String ?? "").hasSuffix("; no clipping latched"))
+        stop.click()
+        XCTAssertTrue(wait { play.label == "Play" && gain.isEnabled && add.isEnabled })
+        solo.click()
+        XCTAssertEqual(solo.value as? String, "Off")
+        playProductionMix(in: app)
+        XCTAssertTrue(wait { (peak.value as? String)?.hasSuffix("; clipping latched") == true }, app.debugDescription)
+        XCTAssertTrue(gain.isEnabled && add.isEnabled)
+        stop.click()
+        XCTAssertTrue(wait { play.label == "Play" })
+        XCTAssertEqual(app.windows.matching(identifier: "ww.mixer.window").count, 1)
+    }
+
     func testMasterRemainsVisibleWhileSpeakerStripsScrollAtMinimumWidth() {
         let app = launch(minimum: true)
         defer { app.terminate() }
@@ -199,22 +248,27 @@ final class MixerUITests: XCTestCase {
         XCTAssertEqual(master.frame.minX, frame.minX, accuracy: 1)
         XCTAssertEqual(master.frame.width, frame.width, accuracy: 1)
         XCTAssertFalse(app.staticTexts["Empty"].exists)
-        let mode = app.descendants(matching: .any)["ww.controlBar.listeningMode"].firstMatch
-        mode.click()
-        app.menuItems["Source Audition"].click()
         let masterGain = app.textFields["ww.mixer.strip.master.gain"]
-        XCTAssertTrue(wait { masterGain.exists && !masterGain.isEnabled })
         let addEffect = app.descendants(matching: .any)["ww.mixer.strip.master.add"]
-        XCTAssertFalse(addEffect.isEnabled)
         let inputGain = app.textFields.matching(NSPredicate(format: "identifier ENDSWITH '.inputGain'")).firstMatch
-        XCTAssertTrue(inputGain.isEnabled, "Recording gain still applies to source listening.")
-        mode.click()
-        app.menuItems["Production Mix"].click()
-        XCTAssertTrue(wait { masterGain.isEnabled && addEffect.isEnabled })
+        XCTAssertTrue(wait { masterGain.isEnabled && addEffect.isEnabled && inputGain.isEnabled })
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Pinned Master and horizontally scrolled speaker strips"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+
+        // The overflow fixture adds an unassigned speaker alongside two playable Primaries.
+        let play = app.buttons["alignment.waveforms.transport.play"]
+        play.click()
+        XCTAssertTrue(wait {
+            let status = play.value as? String ?? ""
+            return play.label == "Play" && status.contains("needs a confirmed Primary")
+                && status.contains("No substitute audio was played.")
+        }, "A partial mix must fail visibly instead of playing the available recordings. \(app.debugDescription)")
+        let failure = app.staticTexts["ww.mixer.processorError"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        XCTAssertTrue((failure.value as? String ?? failure.label).contains("needs a confirmed Primary"))
+        XCTAssertFalse(app.descendants(matching: .any)["ww.controlBar.preview"].exists)
     }
 
     func testGenericAppleEditorDirtyUndoSaveAndDetachedCloseReopen() {

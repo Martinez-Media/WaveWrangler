@@ -281,7 +281,6 @@ struct FlattenedPlaybackHostedTests {
         editor.refresh()
         #expect(f.document.store.residentModel == saved)
         try await MixerHostedTests().save(f.document)
-        f.model.selectProductionMix()
         f.model.seekDisplayClock("19", clock: .episode)
         #expect(f.model.waveformPlayheadSeconds == 18)
         #expect(try f.model.displayClockSeconds(at: 18, clock: .episode) == 19)
