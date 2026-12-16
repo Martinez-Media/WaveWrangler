@@ -501,10 +501,15 @@ struct ManualCutsHostedTests {
         #expect(cleanup.listening.selection == 1.01...1.99)
         undo.undo()
         cleanup.synchronizeCutTimeline()
-        #expect(f.document.store.residentModel == saved && cleanup.expandedManualCut == first)
+        try await f.document.store.ensureEpisodeLoaded(episode.id)
+        cleanup.synchronizeCutTimeline()
+        let restored = f.document.store.residentModel == saved
+        #expect(restored && cleanup.expandedManualCut == first)
         undo.redo()
+        try await f.document.store.ensureEpisodeLoaded(episode.id)
         cleanup.synchronizeCutTimeline()
         let adjustedModel = f.document.store.residentModel
+        #expect(cleanup.listening.selection == 1.01...1.99)
         cleanup.showManualCut(first.id, expanded: false)
         #expect(f.document.store.residentModel == adjustedModel && cleanup.expandedManualCut == nil)
         #expect(cleanup.cutTimeline.cuts == (try adjustedModel.episodes[0].manualCutTimeline()))

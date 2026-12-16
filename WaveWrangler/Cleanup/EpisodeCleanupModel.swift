@@ -331,6 +331,8 @@ final class EpisodeCleanupModel {
     }
 
     func synchronizeCutTimeline() {
+        // Undo can restore an archived revision before its pinned episode reloads.
+        if episode == nil, state.store.containsEpisode(episodeID) { return }
         if let id = listening.expandedManualCutID, !activeManualCuts.contains(where: { $0.id == id }) {
             listening.expandedManualCutID = nil
         }

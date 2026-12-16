@@ -515,8 +515,8 @@ final class EpisodeAlignmentModel {
         audioEditor = AudioClipEditorModel(store: document.store, episodeID: episodeID, runtime: runtime)
         needsInitialProgramAdoption = document.store.residentModel.episode(episodeID)?.audioArrangement != nil
         do {
-            if let id = listening.expandedManualCutID,
-               document.store.residentModel.episode(episodeID)?.activeManualCuts.contains(where: { $0.id == id }) != true {
+            if let id = listening.expandedManualCutID, let episode = document.store.residentModel.episode(episodeID),
+               !episode.activeManualCuts.contains(where: { $0.id == id }) {
                 listening.expandedManualCutID = nil
             }
             cutTimeline = try document.store.residentModel.episode(episodeID)?
