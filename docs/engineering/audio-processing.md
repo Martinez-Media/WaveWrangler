@@ -97,6 +97,11 @@ before and after every native block; larger blocks amortize synchronous
 out-of-process render and property calls without caching timing declarations.
 Effects may select vendor-specific offline processing quality.
 
+The processor reuses mono, stereo and summing scratch within a render window.
+Each route starts from its own input; delay lines and meters retain their own
+history. Native pull buffers remain unit-owned. Copy the returned output before
+the next render, respecting the actual short-block length and silence flag.
+
 The offline renderer prepares at most one next source window while the current
 window is mixed and written. Each input window is at most 240,000 frames, with
 at most two retained input windows and one current mixed output. Source reads

@@ -292,8 +292,10 @@ final class NativeAudioUnit: @unchecked Sendable {
             unit.deallocateRenderResources()
             throw MixerFailure.tailLimit
         }
-        latencyFrames = Int(latency.rounded())
-        dryDelays = (0..<channels).map { _ in FrameDelay(frames: Int(latency.rounded())) }
+        let delay = Int(latency.rounded())
+        latencyFrames = delay
+        dryDelays = supportsLiveBypass && delay > 0
+            ? (0..<channels).map { _ in FrameDelay(frames: delay) } : []
         tailFrames = Int(min(ceil(tail), Double(policy.maximumTailFrames)))
         input = pullInput
         output = outputBuffer
@@ -368,11 +370,20 @@ final class NativeAudioUnit: @unchecked Sendable {
     }
 
     func render(_ samples: [[Float]]) throws -> [[Float]] {
+        var result = samples
+        try renderInPlace(&result)
+        return result
+    }
+
+    /// Only the processor's Swift scratch is reused. The pull callback still borrows the
+    /// unit-owned input, and the effect may return different output pointers on each call.
+    func renderInPlace(_ samples: inout [[Float]]) throws {
         let frames = samples.first?.count ?? 0
         guard samples.count == channels, frames > 0, frames <= maximumFrames,
               samples.allSatisfy({ $0.count == frames }) else { throw MixerFailure.incompletePCM }
-        if bypassed && !supportsLiveBypass { return samples }
-        let dry = supportsLiveBypass ? samples.indices.map { dryDelays[$0].process(samples[$0]) } : []
+        if bypassed && !supportsLiveBypass { return }
+        var dry = supportsLiveBypass ? samples : []
+        for channel in dryDelays.indices { dryDelays[channel].process(&dry[channel]) }
         try verifyTiming()
         guard let inputChannels = input.buffer.floatChannelData else { throw MixerFailure.incompletePCM }
         input.buffer.frameLength = AVAudioFrameCount(frames)
@@ -412,25 +423,27 @@ final class NativeAudioUnit: @unchecked Sendable {
         sampleTime += Double(frames)
         let buffers = UnsafeMutableAudioBufferListPointer(output.mutableAudioBufferList)
         guard buffers.count == channels else { throw MixerFailure.incompletePCM }
-        var result = try buffers.map { buffer in
+        for channel in 0..<channels {
+            let buffer = buffers[channel]
             guard buffer.mNumberChannels == 1, buffer.mDataByteSize >= frames * MemoryLayout<Float>.stride,
                   let data = buffer.mData?.assumingMemoryBound(to: Float.self) else {
                 throw MixerFailure.incompletePCM
             }
-            let result = renderedSilence ? [Float](repeating: 0, count: frames)
-                : Array(UnsafeBufferPointer(start: data, count: frames))
-            guard result.allSatisfy(\.isFinite) else { throw MixerFailure.nonfinitePCM }
-            return result
+            if renderedSilence {
+                samples[channel].withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+            } else {
+                samples[channel].replaceSubrange(0..<frames, with: UnsafeBufferPointer(start: data, count: frames))
+                guard samples[channel].allSatisfy(\.isFinite) else { throw MixerFailure.nonfinitePCM }
+            }
         }
         if supportsLiveBypass {
             for frame in 0..<frames {
                 let wet = wetGain.next()
                 for channel in 0..<channels {
-                    result[channel][frame] = result[channel][frame] * wet + dry[channel][frame] * (1 - wet)
+                    samples[channel][frame] = samples[channel][frame] * wet + dry[channel][frame] * (1 - wet)
                 }
             }
         }
-        return result
     }
 
     private func verifyTiming() throws {

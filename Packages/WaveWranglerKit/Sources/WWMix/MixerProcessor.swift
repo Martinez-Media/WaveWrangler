@@ -398,12 +398,10 @@ public actor MixerProcessor {
             return nil
         }
         let count = min(maximumFrames, remaining)
-        let zeros = Dictionary(uniqueKeysWithValues: recipe.routes.map {
-            ($0.reference, [Float](repeating: 0, count: count))
-        })
-        let tracks = Dictionary(uniqueKeysWithValues: recipe.audioTracks.map {
-            ($0.track, Array(repeating: [Float](repeating: 0, count: count), count: 2))
-        })
+        let silence = [Float](repeating: 0, count: count)
+        let stereoSilence = [silence, silence]
+        let zeros = Dictionary(uniqueKeysWithValues: recipe.routes.map { ($0.reference, silence) })
+        let tracks = Dictionary(uniqueKeysWithValues: recipe.audioTracks.map { ($0.track, stereoSilence) })
         do {
             let result = try render(channels: zeros, audioTracks: tracks, count: count)
             flushRemaining = remaining - count
@@ -426,8 +424,8 @@ public actor MixerProcessor {
     }
     private static func amplitude(_ db: Double) -> Float { Float(pow(10, db / 20)) }
 
-    private func render(_ input: [[Float]], through unit: NativeAudioUnit) throws -> [[Float]] {
-        try diagnostics.measure(.unitRender) { try unit.render(input) }
+    private func render(_ samples: inout [[Float]], through unit: NativeAudioUnit) throws {
+        try diagnostics.measure(.unitRender) { try unit.renderInPlace(&samples) }
     }
 
     private func programPosition(at offset: Int64) -> Int64 {
@@ -445,55 +443,81 @@ public actor MixerProcessor {
         defer { diagnostics.end(.render, since: start) }
         let firstFrame = recipe.programFrames.lowerBound + emitted
         let speechGate = recipe.production.flatMap { $0.restrictSpeech ? $0 : nil }
-        var output = [[Float](), [Float]()]
-        output[0].reserveCapacity(count)
-        output[1].reserveCapacity(count)
-        var metered = Array(repeating: [Float](), count: recipe.routes.count)
-        var trackMeters = Array(repeating: [[Float](), [Float]()], count: recipe.audioTracks.count)
+        let emittedCount = max(0, count - discarded)
+        func accumulator() -> [Float] {
+            var samples = [Float]()
+            samples.reserveCapacity(emittedCount)
+            return samples
+        }
+        var output = [accumulator(), accumulator()]
+        var metered = recipe.routes.map { _ in accumulator() }
+        var trackMeters = recipe.audioTracks.map { _ in [accumulator(), accumulator()] }
+
+        // One scratch block per layout, reused across routes and inserts. Only the last
+        // block can be short; its exact length must reach the effects and delay lines.
+        var sum = [[Float](), [Float]()]
+        var mono = [[Float]()]
+        var stereo = recipe.audioTracks.isEmpty ? [] : [[Float](), [Float]()]
         for offset in stride(from: 0, to: count, by: blockFrames) {
             try Task.checkCancellation()
             let blockCount = min(blockFrames, count - offset)
             let skip = min(discarded, blockCount)
             discarded -= skip
-            var sum = Array(repeating: [Float](repeating: 0, count: blockCount), count: 2)
+            for channel in 0..<2 {
+                if sum[channel].count == blockCount {
+                    sum[channel].withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+                } else {
+                    sum[channel] = .init(repeating: 0, count: blockCount)
+                }
+            }
+            if !recipe.routes.isEmpty, mono[0].count != blockCount {
+                mono[0] = .init(repeating: 0, count: blockCount)
+            }
             for (index, route) in recipe.routes.enumerated() {
                 guard let source = channels[route.reference] else { throw MixerFailure.incompletePCM }
-                var mono = [Float](repeating: 0, count: blockCount)
-                for frame in 0..<blockCount {
-                    let position = renderFrame + Int64(offset + frame)
-                    let allowed = speechGate == nil || speechGate?.speakerProgramFrames?.contains(position) == true
-                    mono[frame] = (allowed ? source[offset + frame] : 0) * inputGains[index].next()
+                mono[0].withUnsafeMutableBufferPointer { samples in
+                    for frame in 0..<blockCount {
+                        let position = renderFrame + Int64(offset + frame)
+                        let allowed = speechGate == nil || speechGate?.speakerProgramFrames?.contains(position) == true
+                        samples[frame] = (allowed ? source[offset + frame] : 0) * inputGains[index].next()
+                    }
                 }
-                for unit in speakerUnits[index] { mono = try render([mono], through: unit)[0] }
-                mono = delays[index].process(mono)
-                var meter = [Float](repeating: 0, count: blockCount)
-                for frame in 0..<blockCount {
-                    let speech = mono[frame] * (speechGate?.speechGain(atProgramFrame:
-                        programPosition(at: Int64(offset + frame - parallelLatency))) ?? 1)
-                    let left = speech * leftGains[index].next()
-                    let right = speech * rightGains[index].next()
-                    sum[0][frame] += left
-                    sum[1][frame] += right
-                    meter[frame] = max(abs(left), abs(right))
+                for unit in speakerUnits[index] { try render(&mono, through: unit) }
+                delays[index].process(&mono[0])
+                mono[0].withUnsafeMutableBufferPointer { samples in
+                    for frame in 0..<blockCount {
+                        let speech = samples[frame] * (speechGate?.speechGain(atProgramFrame:
+                            programPosition(at: Int64(offset + frame - parallelLatency))) ?? 1)
+                        let left = speech * leftGains[index].next()
+                        let right = speech * rightGains[index].next()
+                        sum[0][frame] += left
+                        sum[1][frame] += right
+                        samples[frame] = max(abs(left), abs(right))
+                    }
                 }
-                metered[index] += speakerMeterDelays[index].process(meter).dropFirst(skip)
+                speakerMeterDelays[index].process(&mono[0])
+                metered[index] += mono[0].dropFirst(skip)
             }
             for (index, route) in recipe.audioTracks.enumerated() {
                 guard let input = audioTracks[route.track] else { throw MixerFailure.incompletePCM }
-                var stereo = input.map { Array($0[offset..<(offset + blockCount)]) }
-                for unit in audioTrackUnits[index] { stereo = try render(stereo, through: unit) }
                 for channel in 0..<2 {
-                    stereo[channel] = audioTrackDelays[index][channel].process(stereo[channel])
+                    let source = input[channel][offset..<(offset + blockCount)]
+                    stereo[channel].replaceSubrange(stereo[channel].indices, with: source)
+                }
+                for unit in audioTrackUnits[index] { try render(&stereo, through: unit) }
+                for channel in 0..<2 {
+                    audioTrackDelays[index][channel].process(&stereo[channel])
                     for frame in 0..<blockCount {
                         let sample = stereo[channel][frame] * audioTrackGains[index][channel].next()
                         guard sample.isFinite else { throw MixerFailure.nonfinitePCM }
                         sum[channel][frame] += sample
                         stereo[channel][frame] = sample
                     }
-                    trackMeters[index][channel] += audioTrackMeterDelays[index][channel].process(stereo[channel]).dropFirst(skip)
+                    audioTrackMeterDelays[index][channel].process(&stereo[channel])
+                    trackMeters[index][channel] += stereo[channel].dropFirst(skip)
                 }
             }
-            for unit in masterUnits { sum = try render(sum, through: unit) }
+            for unit in masterUnits { try render(&sum, through: unit) }
             for frame in 0..<blockCount {
                 let gain = masterGain.next()
                 let left = sum[0][frame] * gain, right = sum[1][frame] * gain
@@ -540,16 +564,13 @@ struct FrameDelay {
         samples = .init(repeating: 0, count: samples.count)
         cursor = 0
     }
-    mutating func process(_ input: [Float]) -> [Float] {
-        guard !samples.isEmpty else { return input }
-        var output = input
-        for index in input.indices {
-            output[index] = samples[cursor]
-            samples[cursor] = input[index]
+    mutating func process(_ block: inout [Float]) {
+        guard !samples.isEmpty else { return }
+        for index in block.indices {
+            swap(&block[index], &samples[cursor])
             cursor += 1
             if cursor == samples.count { cursor = 0 }
         }
-        return output
     }
 }
 

@@ -797,6 +797,40 @@ struct MixerProcessorTests {
         #expect(calls == [18, 4], "Larger blocks must reduce actual native calls, not just outer window count.")
     }
 
+    @Test func offlineScratchSeparatesRoutesAndClearsSilentAndShortBlocks() async throws {
+        let f = MixFixture(), music = AudioTrack(name: "Music"), muted = AudioTrack(name: "Silent effect")
+        var episode = f.episode
+        episode.audioArrangement = .init(tracks: [music, muted])
+        episode.mix = .init(speakers: [.init(speaker: f.speaker, pan: -1)])
+        let block = MixerRecipe.offlineBlockFrames
+        let frames = Int64(0)..<Int64(2 * block + 1)
+        let recipe = try f.recipe(episode, frames: frames)
+        let processor = try MixerProcessor(recipe: recipe,
+            speakerUnits: [[generated(.square, channels: 1, offlineRendering: true)]],
+            masterUnits: [generated(.square, channels: 2, offlineRendering: true)],
+            audioTrackUnits: [[generated(.square, channels: 2, offlineRendering: true)],
+                              [generated(.silence, channels: 2, offlineRendering: true)]],
+            offlineRendering: true)
+        var pulse = [Float](repeating: 0, count: frames.count)
+        pulse[0] = 0.5
+        pulse[block - 1] = -1
+        pulse[2 * block] = -0.25
+        let quiet = pulse.map { $0 * 0.5 }
+        let loud = [Float](repeating: 2, count: frames.count)
+        let output = try await processor.process(.init(frames: frames,
+            channels: [recipe.routes[0].reference: pulse],
+            audioTracks: [music.id: [pulse, quiet], muted.id: [loud, loud]]))
+        let squared = pulse.map { $0 * $0 }
+        let quietSquared = quiet.map { $0 * $0 }
+        let left = squared.map { 4 * $0 * $0 }
+        let right = quietSquared.map { $0 * $0 }
+        let exact = output.channels == [left, right]
+        #expect(exact)
+        #expect(output.speakerMeters[f.speaker] == MixerMeter(squared))
+        #expect(output.audioTrackMeters[music.id] == [MixerMeter(squared), MixerMeter(quietSquared)])
+        #expect(output.audioTrackMeters[muted.id] == [MixerMeter([]), MixerMeter([])])
+    }
+
     @Test func offlineBlocksRespectEffectCapacityAndDetectMidRenderTimingChanges() async throws {
         let slot = AudioUnitSlot(component: .init(type: kAudioUnitType_Effect, subtype: 0x57575453,
             manufacturer: kAudioUnitManufacturer_Apple))
@@ -1003,7 +1037,7 @@ actor PCMCollector {
 
 /// Generated DSP exercises the native pull path with independently known timing/nonlinear behavior.
 private final class GeneratedUnit: AUAudioUnit, @unchecked Sendable {
-    enum Operation { case identity, square, add, decay, unwritten }
+    enum Operation { case identity, square, add, decay, unwritten, silence }
     private var inputs: AUAudioUnitBusArray!
     private var outputs: AUAudioUnitBusArray!
     private let delay: Int
@@ -1083,6 +1117,10 @@ private final class GeneratedUnit: AUAudioUnit, @unchecked Sendable {
                 return kAudioUnitErr_CannotDoInCurrentContext
             }
             if case .unwritten = operation { return noErr }
+            if case .silence = operation {
+                flags.pointee.insert(.unitRenderAction_OutputIsSilence)
+                return noErr
+            }
             guard (0..<inputBusses.count).dropFirst().allSatisfy({ !inputBusses[$0].isEnabled }) else {
                 return kAudioUnitErr_NoConnection
             }
@@ -1097,7 +1135,7 @@ private final class GeneratedUnit: AUAudioUnit, @unchecked Sendable {
                     }
                     var value = data[frame]
                     switch operation {
-                    case .identity, .unwritten: break
+                    case .identity, .unwritten, .silence: break
                     case .square: value *= value
                     case .add: value += 0.1
                     case .decay:
