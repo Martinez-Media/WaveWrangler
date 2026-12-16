@@ -157,6 +157,51 @@ struct ExportJobTests {
     }
 
     @Test(arguments: [false, true])
+    func finalM4ACopyRequiresIdenticalBytesAfterTimestampChange(editAudio: Bool) async throws {
+        let destination = try directory(), temporary = try directory()
+        defer {
+            try? FileManager.default.removeItem(at: destination)
+            try? FileManager.default.removeItem(at: temporary)
+        }
+        let request = try request(destination, deliveries: [
+            delivery("out.wav"), delivery("out.mp3", codec: .mp3(.constantBitrate(kbps: 128))),
+            delivery("out.m4a", codec: .aacLC(bitrate: 128_000))
+        ])
+        let job = ExportJob(temporaryDirectory: temporary)
+        let admissions = Counter()
+        let result = try await job.run(request, isCurrent: { true }, validateSources: {
+            guard await job.progress.phase == .publishing,
+                  let path = try publicationOutput(destination, name: "out.m4a") else { return true }
+            await admissions.increment()
+            guard await admissions.value == 1 else { return true }
+            if editAudio {
+                let file = try FileHandle(forWritingTo: path)
+                try file.write(contentsOf: Data("changed".utf8))
+                try file.close()
+            }
+            var info = stat()
+            try #require(lstat(path.path, &info) == 0)
+            let rounded = timespec(tv_sec: info.st_mtimespec.tv_sec - 1, tv_nsec: 0)
+            try #require(utimensat(AT_FDCWD, path.path, [info.st_atimespec, rounded], AT_SYMLINK_NOFOLLOW) == 0)
+            return true
+        }, render: render(request))
+        let published = result.published.map(\.url.lastPathComponent)
+        if editAudio {
+            #expect(published == ["out.wav", "out.mp3"] && result.problem?.kind == .destination)
+            #expect(result.retainedDirectory != nil && !result.cleanupErrors.isEmpty)
+            let path = try #require(try publicationOutput(destination, name: "out.m4a"))
+            #expect(try Data(contentsOf: path).starts(with: Data("changed".utf8)))
+            #expect(result.problem?.message.contains("differs") == true)
+            #expect(!result.cleanupErrors.joined().contains("destination("))
+        } else {
+            try #require(result.succeeded, "\(result.problem?.message ?? "")")
+            #expect(published == ["out.wav", "out.mp3", "out.m4a"])
+            #expect(await admissions.value == 2)
+            #expect(try entries(temporary).isEmpty && entries(destination) == published.sorted())
+        }
+    }
+
+    @Test(arguments: [false, true])
     func destinationContentChangesWithRestoredModificationTimeArePreserved(beforeCommit: Bool) async throws {
         let destination = try directory(), temporary = try directory()
         defer {
@@ -241,12 +286,12 @@ struct ExportJobTests {
         #expect(try entries(destination).isEmpty && entries(temporary).isEmpty)
     }
 
-    private func publicationOutput(_ destination: URL) throws -> URL? {
+    private func publicationOutput(_ destination: URL, name: String = "out.wav") throws -> URL? {
         guard let stage = try FileManager.default.contentsOfDirectory(at: destination,
             includingPropertiesForKeys: nil).first(where: {
                 $0.lastPathComponent.hasPrefix(".ww-export-publish-")
             }) else { return nil }
-        let path = stage.appendingPathComponent("out.wav")
+        let path = stage.appendingPathComponent(name)
         return FileManager.default.fileExists(atPath: path.path) ? path : nil
     }
 

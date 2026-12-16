@@ -88,9 +88,9 @@ Rendering uses independent effects in offline mode, larger processing blocks
 where supported, and bounded preparation of the next audio window. It is not
 paced to playback, but source preparation and effect complexity still affect
 completion time; some effects use different processing quality when offline.
-Cloud-provider metadata-only updates trigger another byte comparison rather
-than rejecting an otherwise identical copy. Changed contents or file identity
-still stop export; repeated metadata changes can also prevent publication.
+If a sync service changes the copy's timestamps, WaveWrangler compares the
+copied bytes again. Changed contents or file identity still stop export;
+repeated metadata changes can also prevent publication.
 
 Wait for completion and review the result and reported omissions. Lossy formats
 may include encoder priming/padding, so their decoded duration is not exact
@@ -101,6 +101,8 @@ before distribution.
 If destination transfer fails, the error shows a local temporary recovery folder
 when verified files could be retained. These are not published deliveries and
 temporary storage is not permanent: inspect and reverify them before use.
-Already published files remain at the selected destination.
+Already published files remain at the selected destination. To retry a partial
+export, select only the missing formats. If a synced folder keeps changing the
+copy during export, choose a local folder outside the sync service.
 
 [User guide](README.md)

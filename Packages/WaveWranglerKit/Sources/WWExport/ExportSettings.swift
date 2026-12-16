@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ExportFailure: Error, Sendable, Equatable {
+public enum ExportFailure: Error, Sendable, Equatable, CustomStringConvertible {
     case invalidSettings(String)
     case invalidMetadata(String)
     case invalidPCM(String)
@@ -8,6 +8,14 @@ public enum ExportFailure: Error, Sendable, Equatable {
     case destination(String)
     case encoder(String)
     case verification(String)
+
+    public var description: String {
+        switch self {
+        case .invalidSettings(let text), .invalidMetadata(let text), .invalidPCM(let text),
+             .destination(let text), .encoder(let text), .verification(let text): text
+        case .invalidState: "The export is not in the expected state."
+        }
+    }
 }
 
 public enum ExportPCMEncoding: Int, Sendable, CaseIterable {

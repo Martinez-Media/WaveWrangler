@@ -111,10 +111,12 @@ Copy each verified local delivery into a private destination-volume directory
 in bounded 256 KiB blocks, synchronize it, then compare every byte with the
 unchanged verified local output. This works across volumes without assuming an
 atomic move. Recheck retained descriptors, change witnesses and currency
-throughout the transfer. Only destination copies may accept a ctime-only update:
-the retained and named files must still have the same identity, size, modification
-time, regular-file type and single link, and every copied byte must match the
-unchanged verified local output across a stable verification window. Metadata
+throughout the transfer. Only destination copies may reconcile a change to
+ctime or mtime: the retained and named files must still have the same identity,
+expected size, regular-file type and single link. If timestamps change between
+the two post-write observations, recheck the entire written prefix rather than
+adopting either observation. Every copied byte must match the unchanged
+verified local output across a stable verification window. Metadata
 updates during verification restart that comparison, with at most three attempts;
 continuously changing metadata or differing bytes fail and preserve the copy.
 PCM, local encoders and cleanup retain strict change witnesses. Revalidate sources

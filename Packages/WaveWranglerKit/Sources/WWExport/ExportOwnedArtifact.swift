@@ -42,20 +42,25 @@ final class ExportOwnedArtifact {
         return true
     }
 
-    /// Destination-only: a ctime change requires a stable, exact comparison of every copied byte.
+    /// Only a destination copy can reconcile timestamp changes against independent, verified bytes.
     func validateDestinationCopy(in directory: Int32, verifyBytes: Bool = false,
                                  compare: (Int64) async throws -> Bool,
                                  isolation: isolated (any Actor)? = #isolation) async throws {
+        if !verifyBytes, try destinationCopyIsCurrent(in: directory) { return }
+        try await verifyDestinationBytes(in: directory, bytes: witness.bytes, compare: compare)
+    }
+
+    private func verifyDestinationBytes(in directory: Int32, bytes: Int64,
+                                        compare: (Int64) async throws -> Bool,
+                                        isolation: isolated (any Actor)? = #isolation) async throws {
         for _ in 0..<3 {
-            let candidate = try destinationCopyWitness(in: directory)
-            if !verifyBytes, candidate == witness { return }
-            guard try await compare(Int64(candidate.bytes)) else {
+            guard let candidate = try destinationCopyWitness(in: directory, bytes: bytes) else { continue }
+            guard try await compare(bytes) else {
                 changed = true
                 throw ExportFailure.verification("Destination copy differs from the verified local output: \(name). Its bytes were preserved.")
             }
-            let verified = try destinationCopyWitness(in: directory)
-            if verified == candidate {
-                witness = verified
+            if try destinationCopyWitness(in: directory, bytes: bytes) == candidate {
+                witness = candidate
                 return
             }
         }
@@ -64,10 +69,22 @@ final class ExportOwnedArtifact {
     }
 
     func destinationCopyIsCurrent(in directory: Int32) throws -> Bool {
-        try destinationCopyWitness(in: directory) == witness
+        try destinationCopyWitness(in: directory, bytes: witness.bytes) == witness
     }
 
-    private func destinationCopyWitness(in directory: Int32) throws -> ExportOutputWitness {
+    /// Immediately after pwrite, a provider can touch metadata between the two stat calls.
+    /// Never checkpoint a torn observation or accept an unexpected length or identity.
+    func checkpointDestinationCopy(in directory: Int32, expectedBytes: Int64,
+                                   compare: (Int64) async throws -> Bool,
+                                   isolation: isolated (any Actor)? = #isolation) async throws {
+        if let written = try destinationCopyWitness(in: directory, bytes: expectedBytes) {
+            witness = written
+            return
+        }
+        try await verifyDestinationBytes(in: directory, bytes: expectedBytes, compare: compare)
+    }
+
+    private func destinationCopyWitness(in directory: Int32, bytes: Int64) throws -> ExportOutputWitness? {
         guard !changed else { throw failure() }
         var current = stat(), retained = stat()
         guard fstatat(directory, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
@@ -79,14 +96,13 @@ final class ExportOwnedArtifact {
             let value = ExportOutputWitness(metadata)
             guard metadata.st_mode & S_IFMT == S_IFREG, metadata.st_nlink == 1,
                   value.device == witness.device, value.inode == witness.inode,
-                  value.bytes == witness.bytes,
-                  value.modifiedSeconds == witness.modifiedSeconds,
-                  value.modifiedNanoseconds == witness.modifiedNanoseconds else {
+                  value.bytes == bytes else {
                 changed = true
                 throw failure()
             }
         }
-        return ExportOutputWitness(retained)
+        let observed = ExportOutputWitness(retained)
+        return observed == ExportOutputWitness(current) ? observed : nil
     }
 
     /// Only after a validated, synchronous owned write; expected size bounds partial PCM writes.

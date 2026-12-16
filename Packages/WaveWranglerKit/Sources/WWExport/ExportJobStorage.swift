@@ -163,7 +163,8 @@ final class ExportJobStorage {
                 guard result > 0 else { throw Self.failure("Copy verified export") }
                 written += result
                 offset += Int64(result)
-                try target.checkpoint(in: publication.descriptor, expectedBytes: offset)
+                try await target.checkpointDestinationCopy(in: publication.descriptor, expectedBytes: offset,
+                                                           compare: compareCopy)
             }
             try validateSource()
         }

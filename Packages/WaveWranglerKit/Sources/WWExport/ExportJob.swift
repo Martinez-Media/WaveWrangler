@@ -274,7 +274,8 @@ public actor ExportJob {
                 default: kind = .encoding
                 }
             }
-            problem = .init(kind: kind, message: String(describing: error))
+            let message = (error as? ExportJobProblem)?.message ?? String(describing: error)
+            problem = .init(kind: kind, message: message)
             if kind == .destination, progress.phase == .publishing, verified.count == request.deliveries.count {
                 do {
                     try storage?.validateOwnership()
@@ -282,7 +283,7 @@ public actor ExportJob {
                     try storage?.validateOwnership()
                     retainedDirectory = storage?.directory
                     if let retainedDirectory {
-                        problem = .init(kind: kind, message: "\(String(describing: error))\nLocal export files were retained at \(retainedDirectory.path). They are not published deliveries; reverify them before use.")
+                        problem = .init(kind: kind, message: "\(message)\nLocal export files were retained at \(retainedDirectory.path). They are not published deliveries; reverify them before use.")
                     }
                 } catch { cleanupErrors.append(String(describing: error)) }
             }
