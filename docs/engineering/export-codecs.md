@@ -182,7 +182,10 @@ metadata overrides or omission approval.
 
 Normalization defaults Off. Podcast suggests -16 LUFS stereo/-19 mono and
 -1 dBTP; custom finite targets span -36 to -9 LUFS with ceilings -12 to
--0.1 dBTP. This is delivery-only, not source input normalization.
+-0.1 dBTP. Fixed [delivery presets](../product/export.md#optional-loudness-normalization)
+resolve to explicit custom targets in the app, never a channel override.
+Only Podcast applies a mono offset. These are mastering choices, not platform
+certifications, playback normalization or source input normalization.
 
 The BS.1770/EBU-style meter uses rate-specific K weighting, 400 ms windows at
 100 ms hops, -70 LUFS absolute and -10 LU relative gates. A 0.01 LU energy/

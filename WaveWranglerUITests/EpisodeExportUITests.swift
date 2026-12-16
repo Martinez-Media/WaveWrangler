@@ -78,6 +78,11 @@ final class EpisodeExportUITests: XCTestCase {
         app.checkBoxes["ww.export.format.m4a"].click()
         reveal(app.popUpButtons["ww.export.normalization"], in: app)
         app.popUpButtons["ww.export.normalization"].click()
+        app.menuItems["Apple Podcasts (-16 LUFS, -1 dBTP)"].click()
+        let guidance = app.staticTexts["ww.export.normalization.guidance"]
+        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+        XCTAssertTrue((guidance.value as? String ?? guidance.label).contains("Apple recommends"))
+        app.popUpButtons["ww.export.normalization"].click()
         app.menuItems["Podcast"].click()
         reveal(app.textFields["ww.export.filename"], in: app)
         replace(app.textFields["ww.export.filename"], with: "Verified Episode")

@@ -30,7 +30,46 @@ struct EpisodeExportOptions: Codable, Equatable {
     var aacRate = 48_000
     var aacChannels = 2
     var aacBitrate = 192
-    enum Normalization: String, Codable, CaseIterable { case off, podcast, custom }
+    enum Normalization: String, Codable, CaseIterable {
+        case off, podcast, applePodcasts, spokenWord, streamingMusic, alexaBriefing, ebuRadio, publicRadio, custom
+
+        private var definition: (title: String, policy: ExportNormalization?) {
+            func fixed(_ name: String, _ lufs: Int, _ peak: Int) -> (String, ExportNormalization) {
+                ("\(name) (\(lufs) LUFS, \(peak) dBTP)", .custom(targetLUFS: Double(lufs), ceilingDBTP: Double(peak)))
+            }
+            return switch self {
+            case .off: ("Off (preserve levels)", .off)
+            case .podcast: ("Podcast", .podcast)
+            case .applePodcasts: fixed("Apple Podcasts", -16, -1)
+            case .spokenWord: fixed("Spoken word", -18, -1)
+            case .streamingMusic: fixed("Streaming music", -14, -1)
+            case .alexaBriefing: fixed("Alexa Flash Briefing", -14, -2)
+            case .ebuRadio: fixed("EBU R 128 broadcast", -23, -1)
+            case .publicRadio: fixed("US public radio", -24, -2)
+            case .custom: ("Custom", nil)
+            }
+        }
+
+        var title: String { definition.title }
+
+        var guidance: String {
+            switch self {
+            case .off: "Integer WAV, MP3, and AAC require headroom; overload stops export rather than clipping."
+            case .podcast: "For most podcast feeds: -16 LUFS stereo or -19 LUFS mono, with a -1 dBTP ceiling."
+            case .applePodcasts: "Apple recommends -16 LUFS (±1) before encoding. This target also applies to mono."
+            case .spokenWord: "For speech-led shows. Measures the whole episode, not just dialogue."
+            case .streamingMusic: "For music masters. Spotify’s music playback level is not a podcast upload requirement."
+            case .alexaBriefing: "For Alexa Flash Briefings, not a general Amazon Music podcast requirement."
+            case .ebuRadio: "For a broadcast master using EBU R 128 levels. Check the broadcaster’s format requirements."
+            case .publicRadio: "For a US radio master using PRX broadcast levels, not a PRX podcast or an MP2 file."
+            case .custom: "Enter the integrated loudness and maximum true peak for each selected output."
+            }
+        }
+
+        func policy(targetLUFS: Double, ceilingDBTP: Double) -> ExportNormalization {
+            definition.policy ?? .custom(targetLUFS: targetLUFS, ceilingDBTP: ceilingDBTP)
+        }
+    }
     var normalization = Normalization.off
     var targetLUFS = -16.0
     var ceilingDBTP = -1.0
@@ -65,11 +104,7 @@ struct EpisodeExportOptions: Codable, Equatable {
         var value = EpisodeExportDelivery(filename: "\(baseName).\(format.fileExtension)",
             settings: try ExportSettings(codec: codec, sampleRate: rate, channels: channels))
         value.dither = format == .wave && waveBits != 32 && waveDither ? .tpdf : .none
-        switch normalization {
-        case .off: value.normalization = .off
-        case .podcast: value.normalization = .podcast
-        case .custom: value.normalization = .custom(targetLUFS: targetLUFS, ceilingDBTP: ceilingDBTP)
-        }
+        value.normalization = normalization.policy(targetLUFS: targetLUFS, ceilingDBTP: ceilingDBTP)
         // Validate independently of metadata, which still needs its explicit omission preview.
         _ = try ExportDelivery(filename: value.filename, settings: value.settings,
                                dither: value.dither, normalization: value.normalization)

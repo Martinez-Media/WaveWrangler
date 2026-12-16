@@ -194,9 +194,9 @@ struct EpisodeExportSheet: View {
     private var normalization: some View {
         VStack(alignment: .leading, spacing: 6) {
             Picker("Loudness normalization", selection: $model.options.normalization) {
-                Text("Off (preserve levels)").tag(EpisodeExportOptions.Normalization.off)
-                Text("Podcast").tag(EpisodeExportOptions.Normalization.podcast)
-                Text("Custom").tag(EpisodeExportOptions.Normalization.custom)
+                ForEach(EpisodeExportOptions.Normalization.allCases, id: \.self) { choice in
+                    Text(choice.title).tag(choice)
+                }
             }.accessibilityIdentifier("ww.export.normalization")
             if model.options.normalization == .custom {
                 HStack {
@@ -206,10 +206,13 @@ struct EpisodeExportSheet: View {
                         .accessibilityIdentifier("ww.export.ceilingDBTP")
                 }.textFieldStyle(.roundedBorder)
             }
-            Text(model.options.normalization == .off
-                 ? "Integer WAV, MP3, and AAC require headroom; overload stops export rather than clipping."
-                 : "Podcast: −16 LUFS stereo / −19 LUFS mono, −1 dBTP ceiling. Fixed gain, not a limiter; peaks or the +24 dB boost cap may prevent reaching a target.")
+            Text(model.options.normalization.guidance)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("ww.export.normalization.guidance")
+            if model.options.normalization != .off {
+                Text("Fixed gain preserves dynamics. The peak ceiling or +24 dB boost limit may keep the result below target.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

@@ -48,8 +48,22 @@ and AAC need headroom; overload stops export rather than silently clipping.
 Float32 WAV can preserve finite levels above 0 dBFS with normalization off,
 but other players may clip them.
 
-**Podcast** targets -16 LUFS for stereo or -19 LUFS for mono with a -1 dBTP
-ceiling. **Custom** lets you enter target LUFS and ceiling dBTP.
+Choose **Podcast** for a typical feed. It accounts for mono playback through
+two speakers and matches [Buzzsprout's mastering targets](https://www.buzzsprout.com/help/224-magic-mastering-settings).
+The other presets use the same integrated target for mono and stereo. They
+set levels only, not file format, bit rate, channel layout or upload eligibility.
+
+| Preset | Integrated LUFS | True-peak ceiling | Use |
+| --- | ---: | ---: | --- |
+| Podcast | -16 stereo / -19 mono | -1 dBTP | General feeds; also within [PRX's podcast range](https://help.prx.org/hc/en-us/articles/360022234293-How-should-I-format-my-podcast-audio-files) |
+| Apple Podcasts | -16 | -1 dBTP | [Apple's recommendation](https://podcasters.apple.com/support/893-audio-requirements) is within 1 LU before encoding, with no separate mono target. |
+| Spoken word | -18 | -1 dBTP | Speech-led episodes, based on [AES TD1008](https://www.aes.org/community/technical-council/technical-document-aestd1008/). Measures the whole mix, not isolated dialogue. |
+| Streaming music | -14 | -1 dBTP | [Spotify music mastering](https://support.spotify.com/us/artists/article/loudness-normalization/), not a [Spotify podcast upload rule](https://support.spotify.com/us/creators/article/publishing-audio-episodes/). |
+| Alexa Flash Briefing | -14 | -2 dBTP | [Amazon's short-form Alexa guidance](https://developer.amazon.com/en-US/docs/alexa/flashbriefing/normalizing-the-loudness-of-audio-content.html), not all Amazon podcasts. |
+| EBU R 128 broadcast | -23 | -1 dBTP | [European broadcast production](https://tech.ebu.ch/docs/r/r128.pdf). |
+| US public radio | -24 | -2 dBTP | [PRX broadcast master](https://help.prx.org/hc/en-us/articles/360003516334-Formatting-Audio-Files-for-Broadcast); MP2 conversion is separate. |
+
+**Custom** lets you enter target LUFS and ceiling dBTP.
 Normalization applies fixed gain, not limiting or compression. Peaks or the
 +24 dB boost cap can prevent reaching the target. WaveWrangler measures the
 decoded delivery and can correct a codec level shift from the original mix,

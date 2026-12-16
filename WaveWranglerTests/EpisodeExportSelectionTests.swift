@@ -48,6 +48,30 @@ struct EpisodeExportSelectionTests {
         }
     }
 
+    @Test func fixedDeliveryTargetsSurviveRestoreWithoutChangingOutputLayoutOrCustomValues() throws {
+        var choices = EpisodeExportOptions()
+        choices.mp3Channels = 1
+        choices.targetLUFS = -17.5
+        choices.ceilingDBTP = -2.5
+        let targets: [(EpisodeExportOptions.Normalization, Double, Double)] = [
+            (.applePodcasts, -16, -1), (.spokenWord, -18, -1), (.streamingMusic, -14, -1),
+            (.alexaBriefing, -14, -2), (.ebuRadio, -23, -1), (.publicRadio, -24, -2), (.custom, -17.5, -2.5)
+        ]
+        for (choice, level, ceiling) in targets {
+            choices.normalization = choice
+            let stored = try JSONEncoder().encode(choices)
+            let restored = try JSONDecoder().decode(EpisodeExportOptions.self, from: stored)
+            #expect(restored == choices)
+            for format in EpisodeExportFormat.allCases {
+                let delivery = try restored.delivery(format, baseName: "Show")
+                #expect(delivery.settings.channels == (format == .mp3 ? 1 : 2))
+                #expect(delivery.normalization == .custom(targetLUFS: level, ceilingDBTP: ceiling))
+            }
+        }
+        choices.normalization = .podcast
+        #expect(try choices.delivery(.mp3, baseName: "Show").normalization == .podcast)
+    }
+
     @Test func ditherOnlyAppliesToIntegerWaveAndCustomTargetsAreValidated() throws {
         var choices = EpisodeExportOptions()
         choices.waveDither = true
