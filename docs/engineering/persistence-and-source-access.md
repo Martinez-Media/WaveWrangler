@@ -330,6 +330,21 @@ one decoded snapshot for a ledger of up to 16 MiB and reuses it only for
 byte-identical reads, not timestamps or a timeout. A write invalidates the
 snapshot; missing, unreadable, corrupt and newer ledgers still refuse as before.
 
+Playback batches relevant snapshots into one ledger read per check. An
+explicit Play admits sources afresh; a new window checks access and the
+current path against its raw witness, including when reusing aligned audio.
+The startup reserve is checked again before output. Export does not inherit
+playback admission.
+
+During playback `WWDecode` can watch up to 128 read-only descriptors across
+the process. File changes, access-store mutations, app activation and wake
+request a full recheck. Notifications may coalesce or be lost; they never
+prove identity. A 250 ms tick checks access generations and applicable timing,
+plus current path witnesses for inputs without a watcher. A 15-second sweep
+rechecks bookmarks, paths and formats even during a fully cached loop.
+Stop, completion and failure retire the session and its observers. No file
+observation or source access starts merely because a show opened.
+
 Bookmark refresh and relink inverse use `DeviceAccessConditionalStore` snapshots.
 Both built-in stores compare exact record/generation and store identity atomically
 within their actor; this is not cross-process compare-and-swap. Legacy nil

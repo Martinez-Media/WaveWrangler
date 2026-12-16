@@ -115,6 +115,21 @@ struct FlattenedListeningCacheTests {
         }
         #expect(await cache.contextEncodingCount == 1,
                 "Resident slices must not encode the complete group map again")
+        let ranges: [Range<Int64>] = [1_003..<1_407, 7_001..<8_080, 47_979..<48_000]
+        let second = try await AlignedAuditionWindowReader.readWindow(sourceURL: url, source: source,
+            matching: witness, decoder: f.decoder, groupMap: map, decodedChannel: 1, outputFrames: 0..<48_000)
+        let cut = try await AlignedAuditionWindowReader.readFlattenedWindows(sourceURL: url, source: source,
+            matching: witness, decoder: f.decoder, groupMap: map, decodedChannels: [1, 0],
+            ranges: ranges, cache: cache, revision: revision)
+        for (channel, expected) in [first, second].enumerated() {
+            let equal = cut[channel] == ranges.map { Array(expected[Int($0.lowerBound)..<Int($0.upperBound)]) }
+            #expect(equal)
+        }
+        await #expect(throws: WaveformWindowError.invalidWindow) {
+            try await AlignedAuditionWindowReader.readFlattenedWindows(sourceURL: url, source: source,
+                matching: witness, decoder: f.decoder, groupMap: map, decodedChannels: [0],
+                ranges: [0..<240_000, 300_000..<300_001], cache: cache, revision: revision)
+        }
         let replay = AlignedAuditionPCMCache(coordinator: f.coordinator)
         #expect(try await AlignedAuditionWindowReader.readWindow(sourceURL: url, source: source,
             matching: witness, decoder: f.decoder, groupMap: map, decodedChannel: 0,
@@ -136,6 +151,11 @@ struct FlattenedListeningCacheTests {
         try handle.seekToEnd()
         try handle.write(contentsOf: Data([0]))
         try handle.close()
+        await #expect(throws: (any Error).self) {
+            try await AlignedAuditionWindowReader.readFlattenedWindows(sourceURL: url, source: source,
+                matching: witness, decoder: f.decoder, groupMap: map, decodedChannels: [0],
+                ranges: ranges, cache: cache, revision: revision)
+        }
         await #expect(throws: (any Error).self) {
             try await AlignedAuditionWindowReader.readWindow(sourceURL: url, source: source,
                 matching: witness, decoder: f.decoder, groupMap: map, decodedChannel: 0,

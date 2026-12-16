@@ -40,8 +40,8 @@
       "historicalRecord": "test-support/qualification/m2/fixtures/m3-freeze-decode-6.json",
       "historicalRecordSHA256": "dcf87786e907e949d64e105acca352e6ef6c28bf24cce773eaa3be7ff181b9c3",
       "currentTrees": {
-        "Sources/WWDecode": "4468a5033349f0cf10d4604d0b69b3272d4298e9",
-        "Tests/WWDecodeTests": "d23fc659b7ad7c287fb1215cc32d955d520dac10"
+        "Sources/WWDecode": "1917c8bbb86186fdd032d813d6d0e3be15e2ca45",
+        "Tests/WWDecodeTests": "779a4e0990eff7e0f5e511b0788fd01d62169e17"
       }
     }
   }

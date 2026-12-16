@@ -328,6 +328,100 @@ struct FlattenedPlaybackHostedTests {
         }
     }
 
+    @Test func cachedDialogueReslicesAdaptiveAndAffineAudioButRefusesRestoredAccess() async throws {
+        let f = try await fixture()
+        defer { f.close() }
+        let model = f.document.store.residentModel
+        let episode = try #require(model.episode(f.model.episodeID))
+        let revision = try #require(episode.alignment?.acceptedRevision)
+        let sources = episode.speakerAssignments.compactMap(\.primary?.sourceID)
+        try #require(sources.count == 2 && sources.contains(f.target))
+        let prior = PlaybackVerification(startup: .init())
+        defer { prior.finish() }
+        for start: Int64 in [0, 48_000] {
+            _ = try await f.runtime.sourceAuditions(model: model, episode: episode.id, sources: sources,
+                outputFrames: start..<(start + 48_000), session: prior)
+        }
+        prior.finish()
+        let released = prior.input(f.target) == nil && prior.recordings.isEmpty
+        #expect(released)
+        let cut = ManualEpisodeCut(alignmentRevision: revision, startFrame: 19_000, endFrame: 25_000)
+        let edited = try model.settingCleanup(EpisodeCleanup(manualCuts: [cut]), in: episode.id)
+        let session = PlaybackVerification(startup: .init())
+        defer { session.finish() }
+        let program = try await f.runtime.playbackProgram(model: edited, episode: episode.id, session: session)
+        let frames: Range<Int64> = 4_001..<70_001
+        let recipe = try await f.runtime.mixerRecipe(model: edited, episode: episode.id, programFrames: frames, program: program)
+        let pcm = try await f.runtime.productionPCM(recipe: recipe, model: edited, frames: frames, session: session)
+        let reused = session.startup.snapshot.reusedDialogueFrames
+        #expect(reused == frames.count * sources.count)
+        let reference = try await f.runtime.productionPCM(recipe: recipe, model: edited, frames: frames)
+        let identical = pcm.channels == reference.channels
+        #expect(identical)
+        let access = FileDeviceAccessStore(fileURL: f.folder.appendingPathComponent("access.json"))
+        let key = DeviceAccessKey(showID: model.show.id, sourceID: f.target)
+        let record = try #require(try await access.record(for: key))
+        try await access.removeRecord(for: key)
+        try await access.save(record)
+        await #expect(throws: AlignmentRuntime.AuditionSourceFailure.self) {
+            try await f.runtime.validateProduction(recipe: recipe, model: edited, session: session, verification: .poll)
+        }
+        await #expect(throws: AlignmentRuntime.AuditionSourceFailure.self) {
+            try await f.runtime.productionPCM(recipe: recipe, model: edited, frames: frames, session: session)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func revokingAPlayingRecordingStopsCachedCycles(production: Bool) async throws {
+        let helper = MixerHostedTests()
+        let f = try await helper.ready(durationSeconds: 4)
+        defer { f.close() }
+        let model = f.document.store.residentModel
+        let episode = try #require(model.episode(f.model.episodeID))
+        let id = try #require(episode.speakerAssignments.first?.primary?.sourceID)
+        let key = DeviceAccessKey(showID: model.show.id, sourceID: id)
+        let access = FileDeviceAccessStore(fileURL: f.folder.appendingPathComponent("access.json"))
+        if production { f.model.playProductionMix(interval: 0...0.5, repeating: true) }
+        else { f.model.playEnabledTracks(interval: 0...0.5, repeatInterval: true) }
+        try await helper.wait { f.model.isAuditioning || f.model.lastError != nil }
+        let started = f.model.isAuditioning
+        try #require(started)
+        try await access.removeRecord(for: key)
+        try await helper.wait { !f.model.canStopAudition }
+        let refused = f.model.lastError != nil
+        #expect(refused)
+    }
+
+    @Test func playbackMonitorSweepsWithoutEventsAndRemovesObserversOnEveryExit() async throws {
+        for exit in 0...2 {
+            let session = PlaybackVerification(startup: .init())
+            defer { session.finish() }
+            let seen = Mutex<[PlaybackVerification.Level]>([])
+            let task = Task {
+                try await session.monitor(sweepInterval: exit == 0 ? .zero : .seconds(15)) { level in
+                    seen.withLock { $0.append(level) }
+                    if exit == 0 { session.finish() }
+                    if exit == 2 { throw MixerFailure.staleDependencies }
+                }
+            }
+            if exit == 2 { session.changed() }
+            try await wait("The verification monitor must run") { !seen.withLock { $0.isEmpty } }
+            if exit == 1 { task.cancel() }
+            do {
+                try await task.value
+                #expect(exit != 2)
+            } catch is CancellationError where exit == 1 {
+            } catch MixerFailure.staleDependencies where exit == 2 {
+            }
+            let first = seen.withLock { $0.first }
+            if exit != 1 { #expect(first == .full) }
+            _ = session.consumeChange()
+            NotificationCenter.default.post(name: .deviceAccessDidChange, object: nil)
+            let leaked = session.consumeChange()
+            #expect(!leaked)
+        }
+    }
+
     @Test func prefetchedMixAudioStillRefusesAnExternallyChangedOriginal() async throws {
         let f = try await fixture()
         defer { f.close() }

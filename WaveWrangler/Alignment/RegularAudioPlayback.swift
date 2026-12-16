@@ -20,6 +20,7 @@ final class RegularAudioPlayback: Sendable {
 
     private let runtime: AlignmentRuntime
     let startup: ProductionPlaybackStartup
+    private let session: PlaybackVerification
     private let model: ShowDocumentModel
     private let episode: EpisodeID
     private let output: AlignmentAudioPlayback
@@ -42,6 +43,7 @@ final class RegularAudioPlayback: Sendable {
          presentation: AudioTimelineProjection? = nil, startup: ProductionPlaybackStartup = .init()) {
         self.runtime = runtime
         self.startup = startup
+        session = PlaybackVerification(startup: startup)
         self.model = model
         self.episode = episode.id
         self.output = output
@@ -113,6 +115,7 @@ final class RegularAudioPlayback: Sendable {
               bounds: Range<Int64>? = nil, repeatWhile: (@MainActor @Sendable () -> Bool)? = nil,
               onSourcesJoined: @escaping @MainActor @Sendable () -> Void,
               onBufferDeadline: @escaping @MainActor @Sendable () -> Void) async throws {
+        defer { session.finish() }
         do {
             try await run(schedule: initial, bounds: bounds ?? initial.firstFrame..<initial.endFrame,
                 repeatWhile: repeatWhile, onSourcesJoined: onSourcesJoined, onBufferDeadline: onBufferDeadline)
@@ -131,11 +134,11 @@ final class RegularAudioPlayback: Sendable {
         guard let firstWindow = schedule.next(), bounds.contains(initial.firstFrame),
               bounds.upperBound == initial.endFrame else { throw WaveformWindowError.invalidWindow }
         let width = Int64(firstWindow.count)
-        let cache = SourceCyclePCMCache(bounds: bounds, width: width) { [self] sources, frames in
+        let cache = SourceCyclePCMCache(bounds: bounds, width: width, origin: initial.firstFrame) { [self] sources, frames in
             try check()
             return try await runtime.sourceAuditions(model: model, episode: episode,
                 sources: sources, outputFrames: frames, applyingCuts: applyingCuts, revealingCut: revealingCut,
-                applyingInputGain: false, timebase: timebase, presentation: presentation)
+                applyingInputGain: false, timebase: timebase, presentation: presentation, session: session)
         }
         func queueEnd(at frame: Int64) -> Int64 {
             state.withLock { $0.cycle.flatMap { frame < $0.upperBound ? $0.upperBound : nil } ?? bounds.upperBound }
@@ -178,20 +181,29 @@ final class RegularAudioPlayback: Sendable {
         do {
             try await queue.waitUntilReady()
             startup.record(.rawReserve, since: reserveStarted)
+            let required = state.withLock { $0.prepared.intersection($0.enabled).subtracting($0.unavailable.keys) }
+            try await runtime.validateSourceAudition(model: model, episode: episode,
+                sources: Array(required), timebase: timebase, session: session,
+                verification: session.consumeChange() ? .full : .boundary)
             startup.beginOutput()
             validation = Task { [self] in
                 do {
-                    while true {
-                        try await Task.sleep(for: .milliseconds(250))
+                    try await session.monitor { [self] level in
                         try check()
-                        let requested = state.withLock { Array($0.prepared.subtracting($0.unavailable.keys)) }
-                        do {
-                            try await runtime.validateSourceAudition(model: model, episode: episode,
-                                sources: requested, timebase: timebase)
-                        } catch let error as AlignmentRuntime.AuditionSourceFailure {
-                            guard !state.withLock({ $0.enabled.contains(error.source) }) else { throw error }
-                            state.withLock { $0.unavailable[error.source] = error.reason }
-                            try output.excludeSource(error.source, generation: outputGeneration)
+                        var requested = state.withLock { $0.prepared.subtracting($0.unavailable.keys) }
+                        while !requested.isEmpty {
+                            do {
+                                try await runtime.validateSourceAudition(model: model, episode: episode,
+                                    sources: Array(requested), timebase: timebase, session: session, verification: level)
+                                break
+                            } catch let error as AlignmentRuntime.AuditionSourceFailure {
+                                guard requested.remove(error.source) != nil else { throw error }
+                                try state.withLock {
+                                    guard !$0.enabled.contains(error.source) else { throw error }
+                                    $0.unavailable[error.source] = error.reason
+                                }
+                                try output.excludeSource(error.source, generation: outputGeneration)
+                            }
                         }
                     }
                 } catch is CancellationError {
@@ -252,11 +264,7 @@ final class RegularAudioPlayback: Sendable {
                 try applyGains()
                 deviceFrame += Int64(frames.count)
                 expected = frames.upperBound
-                while output.bufferedSeconds >= Double(MixerLiveTiming.maximumScheduledAheadFrames) / 48_000 {
-                    try check()
-                    try applyGains()
-                    try await Task.sleep(for: .milliseconds(2))
-                }
+                try await output.waitForSourceCapacity(generation: outputGeneration)
             }
             try output.finishProduction(generation: outputGeneration)
             while !output.isFinished {
@@ -267,10 +275,17 @@ final class RegularAudioPlayback: Sendable {
             validation?.cancel()
             await validation?.value
             await queue.stop()
+            try check()
+            let audible = state.withLock { $0.prepared.intersection($0.enabled).subtracting($0.unavailable.keys) }
+            try await runtime.validateSourceAudition(model: model, episode: episode,
+                sources: Array(audible), timebase: timebase, session: session,
+                verification: session.consumeChange() ? .full : .boundary)
+            try check()
         } catch {
             validation?.cancel()
             await validation?.value
             await queue.stop()
+            if let failure = state.withLock({ $0.failure }) { throw failure }
             throw error
         }
     }

@@ -9,6 +9,9 @@ final class ProductionPlaybackStartup: Sendable {
     enum Stage: String, CaseIterable, Sendable {
         case composition, retirement, stateCapture, recipe, processor, prefetch, consumer, rawReserve, validation, output
     }
+    enum Check: String, CaseIterable, Sendable {
+        case resolution, witness, format, ledger, identity, map, supplemental, dialogue
+    }
 
     struct Snapshot: Sendable {
         var stages: [Stage: Duration] = [:]
@@ -17,6 +20,8 @@ final class ProductionPlaybackStartup: Sendable {
         var reusedProcessor = false
         var transferredChain = false
         var cachedWindows = 0
+        var checks: [Check: (count: Int, time: Duration)] = [:]
+        var reusedDialogueFrames = 0
         fileprivate var outputStarted: ContinuousClock.Instant?
     }
 
@@ -32,7 +37,16 @@ final class ProductionPlaybackStartup: Sendable {
 
     func reusedProcessor() { state.withLock { $0.reusedProcessor = true } }
     func transferredChain() { state.withLock { $0.transferredChain = true } }
-    func reusedWindow() { state.withLock { $0.cachedWindows += 1 } }
+    func reusedWindow() { state.withLock { if $0.elapsed == nil { $0.cachedWindows += 1 } } }
+    func reusedDialogue(_ count: Int) { state.withLock { if $0.elapsed == nil { $0.reusedDialogueFrames += count } } }
+    func checked(_ check: Check, since start: ContinuousClock.Instant) {
+        let duration = start.duration(to: .now)
+        state.withLock {
+            guard $0.elapsed == nil else { return }
+            $0.checks[check, default: (0, .zero)].count += 1
+            $0.checks[check, default: (0, .zero)].time += duration
+        }
+    }
     func beginOutput() { state.withLock { $0.outputStarted = .now } }
 
     func reportStarted(mode: Mode, lead: Double) {
@@ -48,6 +62,11 @@ final class ProductionPlaybackStartup: Sendable {
             "\($0.rawValue)Ms=\(ProductionPlaybackDiagnostics.milliseconds(report.stages[$0] ?? .zero))"
         }.joined(separator: " ")
         Self.logger.info("WWAUDIO_STARTUP mode=\(mode.rawValue, privacy: .public) elapsedMs=\(ProductionPlaybackDiagnostics.milliseconds(report.elapsed ?? .zero), privacy: .public) leadMs=\(lead * 1000) warmProcessor=\(report.reusedProcessor) transferredChain=\(report.transferredChain) cachedWindows=\(report.cachedWindows) \(stages, privacy: .public)")
+        let checks = Check.allCases.compactMap { check -> String? in
+            guard let item = report.checks[check] else { return nil }
+            return "\(check.rawValue)(n=\(item.count),ms=\(ProductionPlaybackDiagnostics.milliseconds(item.time)))"
+        }.joined(separator: " ")
+        Self.logger.info("WWAUDIO_CHECKS mode=\(mode.rawValue, privacy: .public) reusedDialogueFrames=\(report.reusedDialogueFrames) \(checks, privacy: .public)")
     }
 
     static func reportCut(started: ContinuousClock.Instant, detail: Bool, tracks: Int, covered: Int) {

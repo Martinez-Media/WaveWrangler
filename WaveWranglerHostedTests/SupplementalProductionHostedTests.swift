@@ -321,9 +321,7 @@ struct SupplementalProductionHostedTests {
         #expect(controller.processor == nil)
     }
 
-    @Test func insertedIntroAndOutroUseProgramCoordinatesWhileRealDialogueKeepsAcceptedSupport() async throws {
-        let helper = MixerHostedTests(), f = try await helper.ready()
-        defer { f.close() }
+    private func addIntroAndOutro(to f: AlignmentWaveformRetentionHostedTests.Fixture) async throws -> AudioTrack {
         let url = f.folder.appendingPathComponent("supplemental.caf")
         try Self.writeAudio(url)
         let source = SourceRecord(displayNameHint: "Supplemental", purpose: .supplementalAudio)
@@ -347,7 +345,56 @@ struct SupplementalProductionHostedTests {
         try #require(f.document.store.apply("Generated intro and outro") { model throws(DomainError) in
             try model.settingAudioState(arrangement, mix: episode.mix, sources: episode.sources + [source], in: episode.id)
         })
+        try await MixerHostedTests().save(f.document)
+        return track
+    }
+
+    @Test func mixedTracksStartAtAnOffGridPlayheadAfterCuts() async throws {
+        let helper = MixerHostedTests(), f = try await helper.ready()
+        defer { f.close() }
+        let window = helper.owner(f)
+        defer { withExtendedLifetime(window) {} }
+        _ = try await addIntroAndOutro(to: f)
+        try helper.insert(try helper.appleSlot(), into: f)
         try await helper.save(f.document)
+        f.model.load()
+        try await helper.wait { f.model.audioEditor.composition != nil && !f.model.audioEditor.isPreparingWaveforms }
+        let id = f.model.episodeID
+        let revision = try #require(f.document.store.residentModel.episode(id)?.alignment?.acceptedRevision)
+        var cuts: [ManualEpisodeCut] = []
+        for pass in 0...3 {
+            if pass >= 2 {
+                let first = Int64(pass) * 24_000
+                cuts.append(.init(alignmentRevision: revision, startFrame: first, endFrame: first + 6_000))
+                let cleanup = EpisodeCleanup(manualCuts: cuts)
+                try #require(f.document.store.apply("Cut", { model throws(DomainError) in
+                    try model.settingCleanup(cleanup, in: id)
+                }))
+                f.model.load()
+            }
+            f.model.waveformPlayheadSeconds = 0.375
+            f.model.playProductionMix()
+            try await helper.wait(f.model.lastError ?? f.model.auditionLabel) {
+                f.model.isAuditioning || f.model.lastError != nil
+            }
+            let failure = f.model.lastError
+            try #require(failure == nil)
+            let time = f.model.playbackClockForTesting?.startSeconds
+            #expect(time == 0.375)
+            let startup = try #require(f.model.mixer.playbackDiagnosticsForTesting?.startup?.snapshot)
+            let elapsed = try #require(startup.elapsed)
+            print("MIXED_START pass=\(pass) scheduled=\(elapsed) cached=\(startup.cachedWindows) stages=\(startup.stages)")
+            f.model.stopAudition()
+            try await f.runtime.productionRetirements.wait()
+        }
+    }
+
+    @Test func insertedIntroAndOutroUseProgramCoordinatesWhileRealDialogueKeepsAcceptedSupport() async throws {
+        let helper = MixerHostedTests(), f = try await helper.ready()
+        defer { f.close() }
+        let track = try await addIntroAndOutro(to: f)
+        let episode = try #require(f.document.store.residentModel.episode(f.model.episodeID))
+        let accepted = try #require(episode.alignment?.acceptedMap)
         let model = f.document.store.residentModel
         let recipe = try await f.runtime.mixerRecipe(model: model, episode: episode.id, programFrames: 0..<214_800)
         #expect(recipe.composition?.timeline.dialogueFrames == 0..<192_000)

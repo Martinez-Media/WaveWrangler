@@ -75,9 +75,13 @@ struct DeviceAccessImportTests {
         #expect(try await reader.snapshot(for: source.key) == frozen)
         let updated = try await reader.mutationRevision()
         try await writer.removeRecord(for: source.key)
+        let keys: Set<DeviceAccessKey> = [source.key, unrelated.key]
+        let batch = try await reader.snapshots(for: keys)
+        #expect(batch.count == 1 && batch[unrelated.key]?.record == unrelated)
         try await writer.save(source)
         #expect(try await reader.mutationRevision() != updated)
-        #expect(try await reader.snapshot(for: source.key) != frozen)
+        let restored = try await reader.snapshots(for: keys)
+        #expect(restored.count == 2 && restored[source.key] != frozen && restored[unrelated.key] == batch[unrelated.key])
     }
 
     #if DEBUG

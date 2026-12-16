@@ -103,6 +103,24 @@ struct PlaybackCycleHostedTests {
         #expect(timeline.segments.count == 2)
     }
 
+    @Test func offGridStartUsesTwoTilesAndWrapsBeforeItsOrigin() async throws {
+        let reads = Mutex<[Range<Int64>]>([])
+        let reference = ChannelReference(sourceID: SourceID(), statedChannel: 0)
+        let cache = ProductionCyclePCMCache(bounds: -500..<160_000, origin: 17_333) { frames in
+            reads.withLock { $0.append(frames) }
+            return .init(frames: frames, channels: [reference: frames.map { Float($0) }])
+        }
+        for first: Int64 in [17_333, 65_333] {
+            _ = try await cache.window(first..<(first + 48_000), retaining: nil)
+        }
+        let initial = reads.withLock { $0 }
+        #expect(initial == [17_333..<65_333, 65_333..<113_333])
+        let wrap: Range<Int64> = -500..<17_350
+        let result = try await cache.window(wrap, retaining: wrap)
+        let matches = result.channels[reference] == wrap.map { Float($0) }
+        #expect(matches)
+    }
+
     @Test func rawCycleTilesAreReusedAcrossPassesAndReleasedWhenTheCycleMoves() async throws {
         let decodes = Mutex(0)
         let reference = ChannelReference(sourceID: SourceID(), channel: .unknown)

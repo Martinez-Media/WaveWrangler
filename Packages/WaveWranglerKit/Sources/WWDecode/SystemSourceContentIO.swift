@@ -1,6 +1,8 @@
 import AudioToolbox
 import Darwin
+import Dispatch
 import Foundation
+import Synchronization
 import WWSources
 
 /// Nonserialized proof of the standard mono/stereo order defined by a qualified legacy WAVE header.
@@ -169,6 +171,61 @@ package struct SystemSourceContentIO: SourceContentIO {
               rawAfter == raw, raw.matches(descriptorAfter), raw.matches(pathFinal)
         else { throw .sourceIdentityMismatch }
         return raw
+    }
+}
+
+/// An event is a reason to recheck a source, never evidence that it is unchanged.
+/// No descriptor or content API escapes the gateway.
+public final class SourceChangeObservation: Sendable {
+    private static let queue = DispatchQueue(label: "com.wavewrangler.source-changes", qos: .utility)
+    private static let active = Mutex(0)
+    private let source: any DispatchSourceFileSystemObject
+
+    fileprivate init?(descriptor: Int32, changed: @escaping @Sendable () -> Void) {
+        guard Self.active.withLock({ count in
+            guard count < 128 else { return false }
+            count += 1
+            return true
+        }) else { return nil }
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+            eventMask: [.delete, .write, .extend, .attrib, .link, .rename, .revoke], queue: Self.queue)
+        source.setEventHandler(handler: changed)
+        source.setCancelHandler {
+            Darwin.close(descriptor)
+            Self.active.withLock { $0 -= 1 }
+        }
+        source.activate()
+    }
+
+    public func cancel() { source.cancel() }
+    deinit { source.cancel() }
+}
+
+extension SourceDecoder {
+    /// Only for a currently admitted source. A fresh scoped open checks the actual
+    /// path even if the watched inode has been renamed or the event was dropped.
+    @concurrent
+    public func checkPlaybackIdentity(_ url: URL, matching witness: RawSourceIdentity,
+                                      changed: (@Sendable () -> Void)? = nil) async throws -> SourceChangeObservation? {
+        try Task.checkCancellation()
+        guard let gateway = content as? SystemSourceContentIO else { throw DecodeFailure.sourceIdentityMismatch }
+        return try access.withScopedAccess(to: url) { scoped in
+            let before = try preflight(scoped)
+            guard before.isSymbolicLink.value == false, before.isReadable.value == true,
+                  before.fingerprint.volumeUUID.value?.lowercased() == witness.volumeUUID,
+                  before.fingerprint.fileIdentifier.value == witness.inode else { throw DecodeFailure.sourceIdentityMismatch }
+            let descriptor = try gateway.openReadOnlySourceDescriptor(scoped, gateway: gateway)
+            var observation: SourceChangeObservation?
+            defer { if observation == nil { Darwin.close(descriptor) } }
+            if let changed { observation = SourceChangeObservation(descriptor: descriptor, changed: changed) }
+            var path = stat()
+            guard gateway.observedRawIdentity(descriptor, gateway: gateway) == witness,
+                  lstat(scoped.path, &path) == 0, witness.matches(path) else {
+                throw DecodeFailure.sourceIdentityMismatch
+            }
+            try Task.checkCancellation()
+            return observation
+        }
     }
 }
 

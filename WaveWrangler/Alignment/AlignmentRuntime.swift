@@ -60,6 +60,7 @@ actor AlignmentRuntime {
     private var openedDocuments = OpenedDocumentPublications()
     private var publicationReconcilers: [EpisodeID: VerifiedDocumentReconciler] = [:]
     private let auditionPCM: AlignedAuditionPCMCache
+    private var playbackDialogue = PlaybackDialogueCache()
     private let nativeSources: NativeSourcePreparation
     private var audioAssetWaveforms: [SourceID: AudioAssetWaveform] = [:]
     private let nativeCacheRoot: URL
@@ -932,11 +933,124 @@ actor AlignmentRuntime {
         return clip
     }
 
+    @concurrent
+    nonisolated private func playbackInput(
+        _ id: SourceID, episode: Episode, sources: [AlignmentSource],
+        session: PlaybackVerification, supplemental: Bool = false
+    ) async throws -> PlaybackVerification.Input {
+        if let prior = session.input(id) {
+            guard prior.supplemental == supplemental else { throw MixerFailure.staleDependencies }
+            return prior
+        }
+        guard let store = accessStore as? any DeviceAccessSnapshotStore else { throw MixerFailure.staleDependencies }
+        let key = DeviceAccessKey(showID: showID, sourceID: id)
+        let started = ContinuousClock.now
+        let url: URL
+        let witness: RawSourceIdentity
+        let snapshot: DeviceAccessSnapshot
+        guard let initial = try await store.snapshot(for: key),
+              let fingerprint = initial.record.recordedIdentity?.fingerprint else { throw DecodeFailure.sourceIdentityMismatch }
+        if supplemental {
+            guard episode.source(id)?.purpose == .supplementalAudio else { throw MixerFailure.staleDependencies }
+            let evaluation = SourceAvailabilityEvaluator(context: access).evaluate(
+                key: key, record: initial.record, setting: .on, supplementalAudio: true)
+            guard let resolved = evaluation.resolvedURL, evaluation.observation.access == .granted,
+                  evaluation.observation.identity == .matchesRecorded, evaluation.observation.residency == .local
+            else { throw NativeSourcePreparationFailure.notAuthorized }
+            if let refreshed = evaluation.refreshedRecord {
+                guard let conditional = store as? any DeviceAccessConditionalStore,
+                      let updated = try await conditional.replace(refreshed, matching: initial)
+                else { throw MixerFailure.staleDependencies }
+                snapshot = updated
+            } else {
+                snapshot = initial
+            }
+            url = resolved
+        } else {
+            guard session.resolvedAccess(key) == initial,
+                  let source = sources.first(where: { $0.id == id }), source.availability == .on,
+                  source.recordedFingerprint == fingerprint else { throw DecodeFailure.sourceIdentityMismatch }
+            snapshot = initial
+            url = source.url
+        }
+        witness = try await pipeline.decoder.captureRawIdentity(url, matching: fingerprint, supplementalAudio: supplemental)
+        if supplemental, snapshot.record.recordedIdentity?.rawWitness?.matchesSupplementalOriginal(witness) != true {
+            throw NativeSourcePreparationFailure.notAuthorized
+        }
+        guard try await store.snapshot(for: key) == snapshot else { throw MixerFailure.staleDependencies }
+        session.startup.checked(.witness, since: started)
+        let formatStart = ContinuousClock.now
+        let format = try await AlignedAuditionWindowReader.inspectFormat(
+            sourceURL: url, source: id, matching: witness, decoder: pipeline.decoder)
+        session.startup.checked(.format, since: formatStart)
+        let watchStart = ContinuousClock.now
+        let observation = try await pipeline.decoder.checkPlaybackIdentity(url, matching: witness) { [weak session] in
+            session?.changed()
+        }
+        session.startup.checked(.identity, since: watchStart)
+        guard try await store.snapshot(for: key) == snapshot else { throw MixerFailure.staleDependencies }
+        let input = PlaybackVerification.Input(access: snapshot, location: url,
+            snapshot: .init(source: id, witness: witness, interpretation: format,
+                accessGeneration: supplemental ? snapshot.mutationGeneration : nil),
+            supplemental: supplemental, observation: observation)
+        try session.register(input)
+        return input
+    }
+
+    @concurrent
+    nonisolated private func checkPlaybackInputs(_ inputs: [PlaybackVerification.Input],
+                                                  session: PlaybackVerification, polling: Bool = false) async throws {
+        try Task.checkCancellation()
+        guard !inputs.isEmpty else { return }
+        guard let store = accessStore as? any DeviceAccessSnapshotStore else { throw MixerFailure.staleDependencies }
+        let keys = Set(inputs.map(\.access.record.key))
+        func checkLedger() async throws {
+            let start = ContinuousClock.now
+            let current = try await store.snapshots(for: keys)
+            session.startup.checked(.ledger, since: start)
+            for input in inputs where current[input.access.record.key] != input.access {
+                throw AuditionSourceFailure(source: input.snapshot.source, reason: "Source access changed during playback.")
+            }
+        }
+        try await checkLedger()
+        let checks = polling ? inputs.filter { $0.observation == nil } : inputs
+        if checks.isEmpty { return }
+        for input in checks {
+            try Task.checkCancellation()
+            let start = ContinuousClock.now
+            do {
+                _ = try await pipeline.decoder.checkPlaybackIdentity(input.location, matching: input.snapshot.witness)
+            } catch {
+                try Task.checkCancellation()
+                throw AuditionSourceFailure(source: input.snapshot.source, reason: error.localizedDescription)
+            }
+            session.startup.checked(.identity, since: start)
+        }
+        try await checkLedger()
+        try Task.checkCancellation()
+    }
+
+    private func checkPlaybackMap(model: ShowDocumentModel, episode: EpisodeID,
+                                  session: PlaybackVerification) async throws {
+        let start = ContinuousClock.now
+        _ = try await pipeline.verifiedAcceptedMap(model: model, episode: episode)
+        session.startup.checked(.map, since: start)
+    }
+
     func validateSourceAudition(
         model: ShowDocumentModel, episode episodeID: EpisodeID, sources requested: [SourceID],
-        timebase: AuditionTimebase
+        timebase: AuditionTimebase, session: PlaybackVerification, verification: PlaybackVerification.Level
     ) async throws {
         guard let episode = model.episode(episodeID) else { throw AlignmentAcceptanceError.episodeNotFound(episodeID) }
+        let inputs = try requested.map { id in
+            guard let input = session.input(id) else { throw MixerFailure.staleDependencies }
+            return input
+        }
+        try await checkPlaybackInputs(inputs, session: session, polling: verification == .poll)
+        if timebase == .acceptedTimeline {
+            try await checkPlaybackMap(model: model, episode: episodeID, session: session)
+        }
+        guard verification == .full else { return }
         let sources = try await resolveSources(episode.sources)
         if timebase == .acceptedTimeline {
             try await pipeline.activate(model: model, episode: episodeID)
@@ -946,25 +1060,51 @@ actor AlignmentRuntime {
             try Task.checkCancellation()
             do {
                 let admission = try await waveformSource(source, sources: sources)
+                let format = try await AlignedAuditionWindowReader.inspectFormat(
+                    sourceURL: admission.url, source: source, matching: admission.witness, decoder: pipeline.decoder)
+                guard let input = session.input(source), admission.url == input.location,
+                      input.snapshot.witness == admission.witness, input.snapshot.interpretation == format else {
+                    throw MixerFailure.staleDependencies
+                }
                 try await reverify(admission)
             } catch {
+                try Task.checkCancellation()
                 throw AuditionSourceFailure(source: source, reason: error.localizedDescription)
             }
         }
+        try await checkPlaybackInputs(inputs, session: session, polling: true)
     }
 
     func sourceAuditions(
         model: ShowDocumentModel, episode episodeID: EpisodeID,
         sources requested: [SourceID], outputFrames: Range<Int64>, applyingCuts: Bool = true,
         revealingCut: UUID? = nil, decodedChannels: [SourceID: Int] = [:],
-        applyingInputGain: Bool = true, frozenSources: [MixerSourceSnapshot] = [],
+        applyingInputGain: Bool = true,
         timebase: AuditionTimebase = .acceptedTimeline,
-        presentation: AudioTimelineProjection? = nil
+        presentation: AudioTimelineProjection? = nil, session: PlaybackVerification? = nil
     ) async throws -> [SourceID: AuditionClip] {
         guard let episode = model.episode(episodeID) else { throw AlignmentAcceptanceError.episodeNotFound(episodeID) }
         guard !requested.isEmpty, Set(requested).count == requested.count else {
             throw WaveformWindowError.invalidSamples
         }
+        let references = requested.map { ChannelReference(sourceID: $0,
+            statedChannel: decodedChannels[$0] ?? episode.statedChannel(of: $0)) }
+        let clips = try await dialogueClips(model: model, episode: episode, references: references,
+            outputFrames: outputFrames, applyingCuts: applyingCuts, revealingCut: revealingCut,
+            applyingInputGain: applyingInputGain, timebase: timebase, presentation: presentation, session: session)
+        return Dictionary(uniqueKeysWithValues: clips.map { ($0.key.sourceID, $0.value) })
+    }
+
+    private func dialogueClips(
+        model: ShowDocumentModel, episode: Episode, references: [ChannelReference], outputFrames: Range<Int64>,
+        applyingCuts: Bool, revealingCut: UUID? = nil, applyingInputGain: Bool,
+        timebase: AuditionTimebase = .acceptedTimeline, presentation: AudioTimelineProjection? = nil,
+        session: PlaybackVerification?, frozenSources: [MixerSourceSnapshot] = [],
+        productionSegments: [AudioTimelineProjection.Segment]? = nil
+    ) async throws -> [ChannelReference: AuditionClip] {
+        let episodeID = episode.id
+        let groups = Dictionary(grouping: references, by: \.sourceID)
+        let requested = references.map(\.sourceID)
         guard !outputFrames.isEmpty,
               outputFrames.lowerBound >= -ManualEpisodeCut.frameLimit,
               outputFrames.upperBound <= ManualEpisodeCut.frameLimit,
@@ -977,15 +1117,18 @@ actor AlignmentRuntime {
             ? try episode.manualCutTimeline(revealing: revealingCut).alignedRanges(forEditedFrames: outputFrames)
             : [outputFrames]
         var cursor = outputFrames.lowerBound
-        let segments = presentation?.alignedSegments(forDisplayFrames: outputFrames) ?? alignedRanges.map { range in
+        let segments = productionSegments ?? presentation?.alignedSegments(forDisplayFrames: outputFrames) ?? alignedRanges.map { range in
             let displayed = cursor..<(cursor + Int64(range.count))
             cursor = displayed.upperBound
             return AudioTimelineProjection.Segment(aligned: range, displayed: displayed)
         }
-        let sources = try await resolveSources(episode.sources)
+        let needsResolution = session == nil || requested.contains { session?.input($0) == nil }
+        let resolutionStart = ContinuousClock.now
+        let sources = needsResolution ? try await resolveSources(episode.sources, session: session) : []
+        if needsResolution { session?.startup.checked(.resolution, since: resolutionStart) }
         let map: AlignedTimelineMap?
         if timebase == .acceptedTimeline {
-            try await pipeline.activate(model: model, episode: episodeID)
+            if needsResolution { try await pipeline.activate(model: model, episode: episodeID) }
             map = try await pipeline.verifiedAcceptedMap(model: model, episode: episodeID)
         } else {
             map = nil
@@ -993,76 +1136,79 @@ actor AlignmentRuntime {
         let revision = episode.alignment?.acceptedRevision.map {
             MapRevisionReference(episode: episodeID, revision: $0)
         }
-        var clips: [SourceID: AuditionClip] = [:]
+        var clips: [ChannelReference: AuditionClip] = [:]
         var admissions: [WaveformSourceAdmission] = []
-        for source in requested {
+        var liveInputs: [PlaybackVerification.Input] = []
+        let media = session != nil && timebase == .acceptedTimeline ? EpisodeMediaInputs(episode) : nil
+        var seen: Set<SourceID> = []
+        for source in requested where seen.insert(source).inserted {
             try Task.checkCancellation()
             do {
-                let admission = try await waveformSource(source, sources: sources)
-                let interpretation = try await AlignedAuditionWindowReader.inspectFormat(
-                    sourceURL: admission.url, source: source, matching: admission.witness, decoder: pipeline.decoder)
+                let admission: WaveformSourceAdmission
+                let interpretation: FormatInterpretation
+                if let session {
+                    let input = try await playbackInput(source, episode: episode, sources: sources, session: session)
+                    try await checkPlaybackInputs([input], session: session)
+                    liveInputs.append(input)
+                    admission = .init(key: input.access.record.key, record: input.access.record,
+                                      url: input.location, witness: input.snapshot.witness)
+                    interpretation = input.snapshot.interpretation
+                } else {
+                    admission = try await waveformSource(source, sources: sources)
+                    interpretation = try await AlignedAuditionWindowReader.inspectFormat(
+                        sourceURL: admission.url, source: source, matching: admission.witness, decoder: pipeline.decoder)
+                    admissions.append(admission)
+                }
                 if !frozenSources.isEmpty {
                     guard frozenSources.contains(MixerSourceSnapshot(
                         source: source, witness: admission.witness, interpretation: interpretation
                     )) else { throw MixerFailure.staleDependencies }
                 }
-                let reference = ChannelReference(sourceID: source,
-                    statedChannel: decodedChannels[source] ?? episode.statedChannel(of: source))
-                guard let channel = reference.resolvedChannel(channelCount: interpretation.channelCount) else {
-                    throw MixerFailure.unresolvedChannel(source)
-                }
-                var samples = [Float](repeating: 0, count: outputFrames.count)
-                for segment in segments {
-                    let alignedFrames = segment.aligned
-                    var decoded: [Float]
-                    if timebase == .sourceTime {
-                        guard let record = episode.source(source) else { throw DecodeFailure.notFound }
-                        decoded = try await AlignedAuditionWindowReader.readWindow(
-                            sourceURL: admission.url, source: source, matching: admission.witness,
-                            decoder: pipeline.decoder,
-                            groupMap: Self.sourceTimeMap(record: record, interpretation: interpretation),
-                            decodedChannel: channel, outputFrames: alignedFrames)
-                    } else if episode.alignment?.acceptedMap?.sourceCorrections?.contains(where: { $0.source == source }) == true {
-                        let channels = try await pipeline.adaptiveAudioWindow(
-                            model: model, episode: episodeID, source: source,
-                            sourceURL: admission.url, matching: admission.witness, outputFrames: alignedFrames
-                        )
-                        guard channels.indices.contains(channel) else { throw WaveformWindowError.invalidSamples }
-                        decoded = channels[channel]
-                    } else {
-                        guard let record = episode.source(source),
-                              let groupID = record.placement.recorderGroupID,
-                              let group = map?.groups.first(where: { $0.group == groupID }),
-                              group.placements.contains(where: { $0.occurrence.source == source })
-                        else { throw WaveformWindowError.mapDoesNotMatchSource }
-                        decoded = try await AlignedAuditionWindowReader.readWindow(
-                            sourceURL: admission.url, source: source, matching: admission.witness,
-                            decoder: pipeline.decoder, groupMap: group, decodedChannel: channel,
-                            outputFrames: alignedFrames, cache: auditionPCM, revision: revision
-                        )
+                guard let routes = groups[source] else { throw MixerFailure.unresolvedChannel(source) }
+                let channels = try routes.map { reference in
+                    guard let channel = reference.resolvedChannel(channelCount: interpretation.channelCount) else {
+                        throw MixerFailure.unresolvedChannel(source)
                     }
-                    guard decoded.count == alignedFrames.count else { throw WaveformWindowError.invalidSamples }
-                    if timebase == .acceptedTimeline {
-                        Self.applySpeakerMutes(episode.speakerMuteRegions(for: source, channel: channel,
-                            channelCount: interpretation.channelCount), to: &decoded, frames: alignedFrames)
-                    }
-                    let offset = Int(segment.displayed.lowerBound - outputFrames.lowerBound)
-                    samples.replaceSubrange(offset..<(offset + decoded.count), with: decoded)
+                    return channel
                 }
-                guard samples.count == outputFrames.count else { throw WaveformWindowError.invalidSamples }
-                if applyingInputGain {
-                    let gainDB = episode.mix?.inputGainDB(for: source, channel: channel) ?? 0
-                    if gainDB != 0 {
-                        let gain = Float(pow(10, gainDB / 20))
-                        samples = samples.map { $0 * gain }
+                let readStart = ContinuousClock.now
+                let pieces = try await dialoguePieces(model: model, episode: episode, admission: admission,
+                    format: interpretation, channels: channels, ranges: segments.map(\.aligned), map: map,
+                    revision: revision, media: media, session: session)
+                session?.startup.checked(.dialogue, since: readStart)
+                for (reference, channel) in zip(routes, channels) {
+                    let mutes = timebase == .sourceTime ? [] : episode.speakerMuteRegions(
+                        for: source, channel: channel, channelCount: interpretation.channelCount)
+                    var samples = segments.count == 1 && segments.first?.displayed == outputFrames
+                        ? [] : [Float](repeating: 0, count: outputFrames.count)
+                    guard let channelPieces = pieces[channel], channelPieces.count == segments.count else {
+                        throw WaveformWindowError.invalidSamples
                     }
-                    guard samples.allSatisfy(\.isFinite) else { throw MixerFailure.nonfinitePCM }
+                    for (segment, piece) in zip(segments, channelPieces) {
+                        try Task.checkCancellation()
+                        guard segment.displayed.lowerBound >= outputFrames.lowerBound,
+                              segment.displayed.upperBound <= outputFrames.upperBound,
+                              segment.displayed.count == segment.aligned.count,
+                              piece.count == segment.aligned.count else { throw WaveformWindowError.invalidWindow }
+                        var decoded = piece
+                        Self.applySpeakerMutes(mutes, to: &decoded, frames: segment.aligned)
+                        if segment.displayed == outputFrames { samples = decoded }
+                        else {
+                            let offset = Int(segment.displayed.lowerBound - outputFrames.lowerBound)
+                            samples.replaceSubrange(offset..<(offset + decoded.count), with: decoded)
+                        }
+                    }
+                    if applyingInputGain {
+                        let gainDB = episode.mix?.inputGainDB(for: source, channel: channel) ?? 0
+                        if gainDB != 0 {
+                            let gain = Float(pow(10, gainDB / 20))
+                            samples = samples.map { $0 * gain }
+                        }
+                        guard samples.allSatisfy(\.isFinite) else { throw MixerFailure.nonfinitePCM }
+                    }
+                    clips[reference] = AuditionClip(sampleRate: Double(AlignedAuditionWindowReader.outputRate),
+                        samples: samples, sourceChannel: channel, sourceChannelCount: interpretation.channelCount)
                 }
-                clips[source] = AuditionClip(
-                    sampleRate: Double(AlignedAuditionWindowReader.outputRate), samples: samples,
-                    sourceChannel: channel, sourceChannelCount: interpretation.channelCount
-                )
-                admissions.append(admission)
             } catch {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 throw AuditionSourceFailure(
@@ -1070,6 +1216,7 @@ actor AlignmentRuntime {
                 )
             }
         }
+        if let session, productionSegments == nil { try await checkPlaybackInputs(liveInputs, session: session) }
         for admission in admissions {
             do { try await reverify(admission) }
             catch {
@@ -1085,6 +1232,79 @@ actor AlignmentRuntime {
         }
         try Task.checkCancellation()
         return clips
+    }
+
+    private func dialoguePieces(
+        model: ShowDocumentModel, episode: Episode, admission: WaveformSourceAdmission,
+        format: FormatInterpretation, channels: [Int], ranges: [Range<Int64>], map: AlignedTimelineMap?,
+        revision: MapRevisionReference?, media: EpisodeMediaInputs?, session: PlaybackVerification?
+    ) async throws -> [Int: [[Float]]] {
+        let source = admission.key.sourceID
+        guard Set(channels).count == channels.count else { throw WaveformWindowError.invalidSamples }
+        var result = Dictionary(uniqueKeysWithValues: channels.map { ($0, [[Float]]()) })
+        guard !ranges.isEmpty else { return result }
+        guard let record = episode.source(source) else { throw DecodeFailure.notFound }
+        guard let map else {
+            let original = try Self.sourceTimeMap(record: record, interpretation: format)
+            for channel in channels {
+                for range in ranges {
+                    let piece = try await AlignedAuditionWindowReader.readWindow(sourceURL: admission.url,
+                        source: source, matching: admission.witness, decoder: pipeline.decoder, groupMap: original,
+                        decodedChannel: channel, outputFrames: range)
+                    result[channel, default: []].append(piece)
+                }
+            }
+            return result
+        }
+        var keys: [Int: PlaybackDialogueCache.Key] = [:]
+        if let media, let input = session?.input(source), let generation = input.access.mutationGeneration {
+            for channel in channels {
+                keys[channel] = .init(source: input.snapshot, generation: generation, channel: channel, media: media)
+            }
+        }
+        var missing: [Range<Int64>] = []
+        var indexes: [Int] = []
+        for (index, range) in ranges.enumerated() {
+            try Task.checkCancellation()
+            let cached = channels.compactMap { channel in
+                keys[channel].flatMap { playbackDialogue.samples(for: range, key: $0) }
+            }
+            if cached.count == channels.count {
+                for (channel, piece) in zip(channels, cached) { result[channel, default: []].append(piece) }
+                session?.startup.reusedDialogue(range.count * channels.count)
+            } else {
+                missing.append(range)
+                indexes.append(index)
+                for channel in channels { result[channel, default: []].append([]) }
+            }
+        }
+        guard !missing.isEmpty else { return result }
+        let adaptive = episode.alignment?.acceptedMap?.sourceCorrections?.contains { $0.source == source } == true
+        let affine: [Int: [[Float]]]
+        if adaptive {
+            affine = [:]
+        } else {
+            guard let revision, let group = map.groups.first(where: { $0.group == record.placement.recorderGroupID })
+            else { throw WaveformWindowError.mapDoesNotMatchSource }
+            affine = try await AlignedAuditionWindowReader.readFlattenedWindows(sourceURL: admission.url,
+                source: source, matching: admission.witness, decoder: pipeline.decoder, groupMap: group,
+                decodedChannels: channels, ranges: missing, cache: auditionPCM, revision: revision)
+        }
+        for (offset, range) in missing.enumerated() {
+            try Task.checkCancellation()
+            let corrected = adaptive ? try await pipeline.adaptiveAudioWindow(model: model, episode: episode.id,
+                source: source, sourceURL: admission.url, matching: admission.witness, outputFrames: range) : []
+            for channel in channels {
+                let piece: [Float]
+                if adaptive, corrected.indices.contains(channel) { piece = corrected[channel] }
+                else if let parts = affine[channel], parts.indices.contains(offset) { piece = parts[offset] }
+                else { throw WaveformWindowError.invalidSamples }
+                guard piece.count == range.count else { throw WaveformWindowError.invalidSamples }
+                if let key = keys[channel] { playbackDialogue.insert(piece, frames: range, key: key) }
+                result[channel]?[indexes[offset]] = piece
+            }
+        }
+        return result
     }
 
     /// Ephemeral renderer coordinates only; never persisted, activated, or supplied to production mixing.
@@ -1114,9 +1334,11 @@ actor AlignmentRuntime {
 
     struct PlaybackProgram: Sendable {
         let production: EpisodeProductionProjection
+        let session: PlaybackVerification?
         private let inputs: EpisodeProcessingInputs
 
-        fileprivate init(episode: Episode, composition: ProgramComposition) throws {
+        fileprivate init(episode: Episode, composition: ProgramComposition, session: PlaybackVerification?) throws {
+            self.session = session
             production = try EpisodeProductionProjection(episode: episode, composition: composition)
             inputs = EpisodeProcessingInputs(episode)
         }
@@ -1128,20 +1350,24 @@ actor AlignmentRuntime {
         }
     }
 
-    func playbackProgram(model: ShowDocumentModel, episode id: EpisodeID) async throws -> PlaybackProgram {
+    func playbackProgram(model: ShowDocumentModel, episode id: EpisodeID,
+                         session: PlaybackVerification? = nil) async throws -> PlaybackProgram {
         guard let episode = model.episode(id) else { throw MixerFailure.staleDependencies }
-        let composition = try await programComposition(model: model, episode: id)
-        return try PlaybackProgram(episode: episode, composition: composition)
+        let composition = try await programComposition(model: model, episode: id, session: session)
+        return try PlaybackProgram(episode: episode, composition: composition, session: session)
     }
 
-    func programComposition(model: ShowDocumentModel, episode episodeID: EpisodeID) async throws -> ProgramComposition {
+    func programComposition(model: ShowDocumentModel, episode episodeID: EpisodeID,
+                            session: PlaybackVerification? = nil) async throws -> ProgramComposition {
         guard let episode = model.episode(episodeID) else { throw MixerFailure.staleDependencies }
         #if DEBUG
         programCompositionCount += 1
         #endif
         var coverage: Range<Int64>?
         if episode.alignment?.acceptedMap != nil {
-            _ = try await resolveSources(episode.sources)
+            let start = ContinuousClock.now
+            _ = try await resolveSources(episode.sources, session: session)
+            session?.startup.checked(.resolution, since: start)
             try await pipeline.activate(model: model, episode: episodeID)
             let map = try await pipeline.verifiedAcceptedMap(model: model, episode: episodeID)
             var ranges: [Range<Int64>] = []
@@ -1197,7 +1423,12 @@ actor AlignmentRuntime {
         } else {
             composition = try await programComposition(model: model, episode: episodeID)
         }
-        let resolved = try await resolveSources(episode.sources)
+        let resolved: [AlignmentSource]
+        if let session = program?.session {
+            resolved = session.recordings
+        } else {
+            resolved = try await resolveSources(episode.sources)
+        }
         if program != nil, episode.alignment?.acceptedMap != nil {
             _ = try await pipeline.verifiedAcceptedMap(model: model, episode: episodeID)
         }
@@ -1207,6 +1438,11 @@ actor AlignmentRuntime {
                 throw MixerFailure.unconfirmedPrimary(assignment.speakerID)
             }
             if snapshots.contains(where: { $0.source == primary.sourceID }) { continue }
+            if let session = program?.session {
+                snapshots.append(try await playbackInput(primary.sourceID, episode: episode,
+                    sources: resolved, session: session).snapshot)
+                continue
+            }
             let admission = try await waveformSource(primary.sourceID, sources: resolved)
             let interpretation = try await AlignedAuditionWindowReader.inspectFormat(
                 sourceURL: admission.url, source: primary.sourceID, matching: admission.witness, decoder: pipeline.decoder)
@@ -1214,6 +1450,11 @@ actor AlignmentRuntime {
             snapshots.append(.init(source: primary.sourceID, witness: admission.witness, interpretation: interpretation))
         }
         for id in Set(composition.clips.map(\.clip.source)).sorted(by: { $0.description < $1.description }) {
+            if let session = program?.session {
+                snapshots.append(try await playbackInput(id, episode: episode, sources: resolved,
+                    session: session, supplemental: true).snapshot)
+                continue
+            }
             let admitted = try await supplementalAdmission(id, episode: episode)
             let admission = admitted.read
             let interpretation = try await AlignedAuditionWindowReader.inspectFormat(
@@ -1378,79 +1619,86 @@ actor AlignmentRuntime {
     }
 
     func prefetchProductionStart(recipe: MixerRecipe, model: ShowDocumentModel, startFrame: Int64?,
-                                 cache: ProductionPlaybackPCMCache, startup: ProductionPlaybackStartup?) async throws {
-        guard let startFrame, recipe.programFrames.contains(startFrame), recipe.audioTracks.isEmpty,
+                                 cache: ProductionPlaybackPCMCache, session: PlaybackVerification?) async throws {
+        guard let session, let startFrame, recipe.programFrames.contains(startFrame),
               !recipe.master.inserts.isEmpty || recipe.routes.contains(where: { !$0.strip.inserts.isEmpty })
+                || recipe.audioTracks.contains(where: { !$0.strip.inserts.isEmpty })
         else { return }
         let start = ContinuousClock.now
         let preroll = Int64(recipe.policy.prerollFrames)
         let bounds = (recipe.programFrames.lowerBound - preroll)..<recipe.programFrames.upperBound
-        let frames = ProductionCyclePCMCache.tile(at: startFrame - preroll, within: bounds)
+        let frames = (startFrame - preroll)..<min(bounds.upperBound, startFrame - preroll + Int64(MixerLiveTiming.sourceWindowFrames))
         #if DEBUG
         try await productionPrefetchHook?()
         #endif
-        _ = try await cache.window(frames, startup: nil) { [self] frames in
-            try await productionPCM(recipe: recipe, model: model, frames: frames)
+        if recipe.audioTracks.isEmpty {
+            try await cache.bind(to: session, recipe: recipe)
+            _ = try await cache.window(frames, startup: nil) { [self] frames in
+                try await productionPCM(recipe: recipe, model: model, frames: frames, session: session)
+            }
+        } else {
+            let channels = try await productionDialogue(recipe: recipe, model: model, frames: frames, session: session)
+            try await checkProductionSession(recipe: recipe, model: model, session: session)
+            session.savePrefetch(.init(frames: frames, channels: channels))
         }
-        startup?.record(.prefetch, since: start)
+        session.startup.record(.prefetch, since: start)
     }
 
     func productionPCM(recipe: MixerRecipe, model: ShowDocumentModel, frames: Range<Int64>,
-                       consumer: SupplementalClipConsumer? = nil) async throws -> MixerPCMWindow {
+                       consumer: SupplementalClipConsumer? = nil,
+                       session: PlaybackVerification? = nil) async throws -> MixerPCMWindow {
         guard !frames.isEmpty, frames.count <= MixerRecipe.maximumWindowFrames,
               frames.lowerBound >= recipe.programFrames.lowerBound - Int64(recipe.policy.prerollFrames),
               frames.upperBound <= recipe.programFrames.upperBound else { throw MixerFailure.incompletePCM }
         guard let episode = model.episode(recipe.episode), EpisodeProcessingInputs(episode) == recipe.dependencies else {
             throw MixerFailure.staleDependencies
         }
-        guard let composition = recipe.composition else { throw MixerFailure.staleDependencies }
-        var channels = Dictionary(uniqueKeysWithValues: recipe.routes.map {
-            ($0.reference, [Float](repeating: 0, count: frames.count))
-        })
-        // Each admitted recording is mono/stereo, so at most two channel passes are needed.
-        // Batch admissions across sources rather than re-resolving every recording for each strip.
-        var first: [MixerRoute] = [], second: [MixerRoute] = []
-        var seen: Set<SourceID> = []
-        for route in recipe.routes {
-            if seen.insert(route.reference.sourceID).inserted { first.append(route) }
-            else { second.append(route) }
-        }
-        for segment in try composition.timeline.segments(in: frames) {
-            guard case .dialogue(let span) = segment else { continue }
-            for routes in [first, second] where !routes.isEmpty {
-                var decodedChannels: [SourceID: Int] = [:]
-                for route in routes {
-                    guard let channel = route.reference.channel.value else {
-                        throw MixerFailure.unresolvedChannel(route.reference.sourceID)
-                    }
-                    decodedChannels[route.reference.sourceID] = channel
-                }
-                let clips = try await sourceAuditions(
-                    model: model, episode: recipe.episode, sources: routes.map(\.reference.sourceID),
-                    outputFrames: span.originalFrames, applyingCuts: false, decodedChannels: decodedChannels,
-                    applyingInputGain: false, frozenSources: routes.map(\.source)
-                )
-                for route in routes {
-                    guard let clip = clips[route.reference.sourceID] else { throw MixerFailure.incompletePCM }
-                    guard clip.samples.count == span.programFrames.count else { throw MixerFailure.incompletePCM }
-                    let offset = Int(span.programFrames.lowerBound - frames.lowerBound)
-                    channels[route.reference]?.replaceSubrange(offset..<(offset + clip.samples.count), with: clip.samples)
-                }
+        let channels: [ChannelReference: [Float]]
+        let tracks: [AudioTrackID: [[Float]]]
+        if let session, let consumer, !recipe.audioTracks.isEmpty {
+            guard consumer.recipe == recipe else { throw MixerFailure.staleDependencies }
+            async let audio = consumer.read(frames)
+            channels = try await productionDialogue(recipe: recipe, model: model, frames: frames, session: session)
+            tracks = try await audio
+        } else {
+            channels = try await productionDialogue(recipe: recipe, model: model, frames: frames, session: session)
+            if let consumer {
+                guard consumer.recipe == recipe else { throw MixerFailure.staleDependencies }
+                tracks = try await consumer.read(frames)
+            } else if recipe.audioTracks.isEmpty {
+                tracks = [:]
+            } else {
+                let scheduler = try await productionScheduler(recipe: recipe, model: model)
+                tracks = try await scheduler.read(frames)
             }
         }
-        let tracks: [AudioTrackID: [[Float]]]
-        if let consumer {
-            guard consumer.recipe == recipe else { throw MixerFailure.staleDependencies }
-            tracks = try await consumer.read(frames)
-        } else if recipe.audioTracks.isEmpty {
-            tracks = [:]
+        if let session {
+            try await checkProductionSession(recipe: recipe, model: model, session: session)
         } else {
-            let scheduler = try await productionScheduler(recipe: recipe, model: model)
-            tracks = try await scheduler.read(frames)
+            try await verifyProductionSources(recipe: recipe, model: model)
         }
-        // Source access, identity and timing are checked again across the complete multi-source window.
-        try await verifyProductionSources(recipe: recipe, model: model)
         return MixerPCMWindow(frames: frames, channels: channels, audioTracks: tracks)
+    }
+
+    private func productionDialogue(recipe: MixerRecipe, model: ShowDocumentModel, frames: Range<Int64>,
+                                    session: PlaybackVerification?) async throws -> [ChannelReference: [Float]] {
+        guard let composition = recipe.composition, let episode = model.episode(recipe.episode) else {
+            throw MixerFailure.staleDependencies
+        }
+        if let prefetched = session?.takePrefetch(frames) { return prefetched.channels }
+        guard !recipe.routes.isEmpty else { return [:] }
+        let segments = try composition.timeline.segments(in: frames).compactMap { segment -> AudioTimelineProjection.Segment? in
+            guard case .dialogue(let span) = segment else { return nil }
+            return .init(aligned: span.originalFrames, displayed: span.programFrames)
+        }
+        guard !segments.isEmpty else {
+            let silence = [Float](repeating: 0, count: frames.count)
+            return Dictionary(uniqueKeysWithValues: recipe.routes.map { ($0.reference, silence) })
+        }
+        let clips = try await dialogueClips(model: model, episode: episode, references: recipe.routes.map(\.reference),
+            outputFrames: frames, applyingCuts: false, applyingInputGain: false, session: session,
+            frozenSources: recipe.routes.map(\.source), productionSegments: segments)
+        return clips.mapValues(\.samples)
     }
 
     private func productionScheduler(recipe: MixerRecipe, model: ShowDocumentModel) async throws -> SupplementalClipScheduler {
@@ -1478,17 +1726,70 @@ actor AlignmentRuntime {
 
     func withProductionConsumer<Value: Sendable>(
         recipe: MixerRecipe, model: ShowDocumentModel,
+        session: PlaybackVerification? = nil,
         operation: @Sendable (SupplementalClipConsumer) async throws -> Value
     ) async throws -> Value {
+        if let session {
+            guard let episode = model.episode(recipe.episode), EpisodeProcessingInputs(episode) == recipe.dependencies
+            else { throw MixerFailure.staleDependencies }
+            try await productionRetirements.wait()
+            for route in recipe.routes {
+                let input = try await playbackInput(route.source.source, episode: episode,
+                    sources: session.recordings, session: session)
+                guard input.snapshot == route.source else { throw MixerFailure.staleDependencies }
+            }
+            var admissions: [SourceID: SourceReadAdmission] = [:]
+            for snapshot in recipe.audioSources {
+                let input = try await playbackInput(snapshot.source, episode: episode,
+                    sources: [], session: session, supplemental: true)
+                guard input.snapshot == snapshot else { throw MixerFailure.staleDependencies }
+                admissions[snapshot.source] = .init(source: snapshot.source, location: input.location,
+                    witness: snapshot.witness, authorization: .explicitUserRequest(for: snapshot.source),
+                    availability: .on) { [weak self] in
+                        guard let self else { throw MixerFailure.staleDependencies }
+                        try await self.checkPlaybackInputs([input], session: session)
+                    }
+            }
+            let started = ContinuousClock.now
+            return try await SupplementalClipScheduler.withPreparedConsumer(recipe: recipe,
+                preparation: nativeSources, admissions: admissions) { consumer in
+                    session.startup.checked(.supplemental, since: started)
+                    return try await operation(consumer)
+                }
+        }
         let scheduler = try await productionScheduler(recipe: recipe, model: model)
         return try await scheduler.withConsumer(operation)
     }
 
-    func validateProduction(recipe: MixerRecipe, model: ShowDocumentModel) async throws {
+    private func checkProductionSession(recipe: MixerRecipe, model: ShowDocumentModel,
+                                        session: PlaybackVerification, polling: Bool = false) async throws {
+        var seen: Set<SourceID> = []
+        let inputs = try (recipe.routes.map(\.source) + recipe.audioSources).compactMap { snapshot -> PlaybackVerification.Input? in
+            guard seen.insert(snapshot.source).inserted else { return nil }
+            guard let input = session.input(snapshot.source), snapshot == input.snapshot else {
+                throw MixerFailure.staleDependencies
+            }
+            return input
+        }
+        try await checkPlaybackInputs(inputs, session: session, polling: polling)
+        if model.episode(recipe.episode)?.alignment?.acceptedMap != nil {
+            try await checkPlaybackMap(model: model, episode: recipe.episode, session: session)
+        }
+    }
+
+    func validateProduction(recipe: MixerRecipe, model: ShowDocumentModel,
+                            session: PlaybackVerification? = nil, verification: PlaybackVerification.Level = .full) async throws {
         #if DEBUG
         if let productionValidationHook { try await productionValidationHook() }
         #endif
+        if let session {
+            try await checkProductionSession(recipe: recipe, model: model, session: session, polling: verification == .poll)
+            guard verification == .full else { return }
+        }
         try await verifyProductionSources(recipe: recipe, model: model)
+        if let session {
+            try await checkProductionSession(recipe: recipe, model: model, session: session, polling: true)
+        }
     }
 
     func productionAccessRevision() async throws -> DeviceAccessRevision {
@@ -1976,6 +2277,7 @@ actor AlignmentRuntime {
     }
 
     func shutdown() async {
+        playbackDialogue = PlaybackDialogueCache()
         await coordinator.shutdown()
     }
 
@@ -1993,15 +2295,31 @@ actor AlignmentRuntime {
     /// Recording-only admission. Assets share the access ledger but never receive recording work grants.
     /// Bookmark and File Provider metadata I/O must not occupy the actor that produces raw PCM.
     @concurrent
-    nonisolated private func resolveSources(_ records: [SourceRecord]) async throws -> [AlignmentSource] {
+    nonisolated private func resolveSources(_ records: [SourceRecord],
+                                             session: PlaybackVerification? = nil) async throws -> [AlignmentSource] {
         var values: [AlignmentSource] = []
         let evaluator = SourceAvailabilityEvaluator(context: access)
-        for source in records.filter(\.isRecording) {
+        let recordings = records.filter(\.isRecording)
+        var snapshots: [DeviceAccessKey: DeviceAccessSnapshot] = [:]
+        if session != nil {
+            guard let store = accessStore as? any DeviceAccessSnapshotStore else { throw MixerFailure.staleDependencies }
+            let keys = Set(recordings.map { DeviceAccessKey(showID: showID, sourceID: $0.id) })
+            snapshots = try await store.snapshots(for: keys)
+        }
+        for source in recordings {
+            try Task.checkCancellation()
             let key = DeviceAccessKey(showID: showID, sourceID: source.id)
-            let record = try await sourceAccess.record(for: key)
+            let record = session == nil ? try await sourceAccess.record(for: key) : snapshots[key]?.record
             let evaluation = evaluator.evaluate(key: key, record: record, setting: .on)
             if let refreshed = evaluation.refreshedRecord {
-                try await sourceAccess.refresh(refreshed)
+                if session != nil {
+                    guard let store = accessStore as? any DeviceAccessConditionalStore, let old = snapshots[key],
+                          let updated = try await store.replace(refreshed, matching: old)
+                    else { throw MixerFailure.staleDependencies }
+                    snapshots[key] = updated
+                } else {
+                    try await sourceAccess.refresh(refreshed)
+                }
             }
             guard let url = evaluation.resolvedURL,
                   evaluation.observation.access == .granted,
@@ -2031,6 +2349,7 @@ actor AlignmentRuntime {
                 values.append(AlignmentSource(id: source.id, url: url, availability: .off))
             }
         }
+        session?.setRecordings(values, snapshots: snapshots)
         return values
     }
 

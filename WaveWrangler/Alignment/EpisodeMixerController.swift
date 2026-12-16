@@ -190,7 +190,7 @@ final class EpisodeMixerController {
             } else {
                 cache = rawPlaybackCache
                 async let firstTile: Void = runtime.prefetchProductionStart(recipe: recipe, model: model,
-                    startFrame: startFrame, cache: cache, startup: startup)
+                    startFrame: startFrame, cache: cache, session: program?.session)
                 loaded = try await MixerProcessor.load(recipe: recipe, livePlayback: true)
                 startup?.record(.processor, since: processorStarted)
                 try await firstTile
@@ -309,12 +309,11 @@ final class EpisodeMixerController {
         return controls
     }
 
-    func makePlayback(output: AlignmentAudioPlayback,
-                      startup: ProductionPlaybackStartup? = nil) throws -> ProductionMixPlayback {
+    func makePlayback(output: AlignmentAudioPlayback, session: PlaybackVerification) throws -> ProductionMixPlayback {
         try validateCurrent()
         guard let processor, let snapshot else { throw MixerFailure.staleDependencies }
         let prepared = ProductionMixPlayback(processor: processor, runtime: runtime,
-            model: snapshot, controls: try liveControls(), outputGeneration: output.generation, startup: startup,
+            model: snapshot, controls: try liveControls(), outputGeneration: output.generation, session: session,
             rawCache: rawPlaybackCache)
         playback?.cancel()
         playback = prepared

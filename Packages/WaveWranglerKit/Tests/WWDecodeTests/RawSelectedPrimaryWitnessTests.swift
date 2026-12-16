@@ -65,6 +65,29 @@ private func capturedWitness(at url: URL) async throws -> RawSourceIdentity {
 
 @Suite("Selected Primary raw source identity (mechanical checks, not issuance)")
 struct RawSelectedPrimaryWitnessTests {
+    @Test func playbackObservationDetectsReplacementAndRechecksWithoutAnEvent() async throws {
+        let directory = try FixtureDirectory("playback-watch")
+        let spec = FixtureSpec(container: .wave, codec: .linearPCM, sampleFormat: .int(16, bigEndian: false),
+                               sampleRate: 48_000, channelCount: 1)
+        let file = try directory.write(spec, signal: LandmarkSignal(frames: 32_000, channelCount: 1, seed: 417))
+        let witness = try await capturedWitness(at: file)
+        let decoder = SourceDecoder(access: SourceAccessContext())
+        let events = Counter()
+        let observation = try #require(try await decoder.checkPlaybackIdentity(file, matching: witness) {
+            events.increment()
+        })
+        defer { observation.cancel() }
+        let bytes = try Data(contentsOf: file)
+        try bytes.write(to: file, options: .atomic)
+        await #expect(throws: DecodeFailure.sourceIdentityMismatch) {
+            _ = try await decoder.checkPlaybackIdentity(file, matching: witness)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while events.count == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(events.count > 0)
+        #expect(decoder.access.ledger.snapshot.openScopes == 0)
+    }
+
     @Test("Explicit capture observes an exact synthetic source without parsing or reading it")
     func captureExactRawWitnessBeforeAnyContentRead() async throws {
         let directory = try FixtureDirectory("raw-capture")

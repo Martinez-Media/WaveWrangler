@@ -17,6 +17,10 @@ public struct DeviceAccessKey: Sendable, Codable, Hashable, CustomStringConverti
     public var description: String { "\(showID)/\(sourceID)" }
 }
 
+extension Notification.Name {
+    public static let deviceAccessDidChange = Notification.Name("WaveWrangler.DeviceAccessDidChange")
+}
+
 /// Device-local mapping from a show's logical source to this machine's location hint, read-only grant and
 /// identity baseline. Never written into canonical (portable) show or library documents: a show opened
 /// on another Mac has no records there and every source starts as "relink required".
@@ -123,6 +127,18 @@ public struct DeviceAccessSnapshot: Sendable, Equatable {
 /// Additive snapshot seam; legacy DeviceAccessStore conformers do not silently gain authority.
 public protocol DeviceAccessSnapshotStore: DeviceAccessStore {
     func snapshot(for key: DeviceAccessKey) async throws -> DeviceAccessSnapshot?
+    func snapshots(for keys: Set<DeviceAccessKey>) async throws -> [DeviceAccessKey: DeviceAccessSnapshot]
+}
+
+extension DeviceAccessSnapshotStore {
+    public func snapshots(for keys: Set<DeviceAccessKey>) async throws -> [DeviceAccessKey: DeviceAccessSnapshot] {
+        var result: [DeviceAccessKey: DeviceAccessSnapshot] = [:]
+        for key in keys {
+            try Task.checkCancellation()
+            result[key] = try await snapshot(for: key)
+        }
+        return result
+    }
 }
 
 /// Actor-atomic replacement of an existing grant, including removal. Legacy nil generations
@@ -198,7 +214,9 @@ public enum DeviceAccessStoreError: Error, Equatable, Sendable {
 public actor InMemoryDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisionStore, DeviceAccessConditionalStore {
     private var records: [DeviceAccessKey: DeviceAccessSnapshot] = [:]
     private let identity = UUID()
-    private var mutation = UUID()
+    private var mutation = UUID() {
+        didSet { NotificationCenter.default.post(name: .deviceAccessDidChange, object: self) }
+    }
 
     public init(_ records: [DeviceAccessRecord] = []) {
         for record in records {
@@ -207,6 +225,9 @@ public actor InMemoryDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRev
     }
 
     public func snapshot(for key: DeviceAccessKey) -> DeviceAccessSnapshot? { records[key] }
+    public func snapshots(for keys: Set<DeviceAccessKey>) -> [DeviceAccessKey: DeviceAccessSnapshot] {
+        keys.reduce(into: [:]) { $0[$1] = records[$1] }
+    }
     public func record(for key: DeviceAccessKey) -> DeviceAccessRecord? { records[key]?.record }
     public func records(in showID: ShowID) -> [DeviceAccessRecord] {
         records.values.map(\.record).filter { $0.showID == showID }.sortedByKey()
@@ -333,6 +354,10 @@ public actor FileDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisio
     }
 
     public func snapshot(for key: DeviceAccessKey) throws -> DeviceAccessSnapshot? { try load()[key] }
+    public func snapshots(for keys: Set<DeviceAccessKey>) throws -> [DeviceAccessKey: DeviceAccessSnapshot] {
+        let current = try load()
+        return keys.reduce(into: [:]) { $0[$1] = current[$1] }
+    }
     public func record(for key: DeviceAccessKey) throws -> DeviceAccessRecord? { try load()[key]?.record }
 
     public func mutationRevision() throws -> DeviceAccessRevision {
@@ -506,5 +531,6 @@ public actor FileDeviceAccessStore: DeviceAccessImportStore, DeviceAccessRevisio
         try data.write(to: fileURL, options: [.atomic])
         decoded = nil
         hasObservedFile = true
+        NotificationCenter.default.post(name: .deviceAccessDidChange, object: self)
     }
 }

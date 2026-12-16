@@ -23,6 +23,45 @@ public enum AlignedAuditionWindowReader {
         }
     }
 
+    /// One witnessed format check for all the pieces of a cut window. Tile misses
+    /// still render through the normal bounded, witness-bound decoder.
+    @concurrent
+    public static func readFlattenedWindows(
+        sourceURL: URL, source: SourceID, matching witness: RawSourceIdentity,
+        decoder: SourceDecoder, groupMap: GroupTimeMap, decodedChannels: [Int],
+        ranges: [Range<Int64>], cache: AlignedAuditionPCMCache, revision: MapRevisionReference
+    ) async throws -> [Int: [[Float]]] {
+        guard !ranges.isEmpty, (1...2).contains(decodedChannels.count),
+              Set(decodedChannels).count == decodedChannels.count, await cache.persistsTiles,
+              let placement = groupMap.placements.first(where: { $0.occurrence.source == source })
+        else { throw WaveformWindowError.invalidWindow }
+        var remaining = 5 * Int64(outputRate)
+        for range in ranges {
+            guard !range.isEmpty, (-86_400 * Int64(outputRate)...86_400 * Int64(outputRate)).contains(range.lowerBound),
+                  range.upperBound <= range.lowerBound + remaining else { throw WaveformWindowError.invalidWindow }
+            remaining -= Int64(range.count)
+        }
+        return try await decoder.withWitnessBoundDecodingCursor(sourceURL, source: source, matching: witness) { cursor in
+            let format = cursor.interpretation
+            guard placement.occurrence.nominalRate.framesPerSecond == format.sourceSampleRate,
+                  placement.occurrence.frameCount == format.frames.validFrames
+            else { throw WaveformWindowError.mapDoesNotMatchSource }
+            var result: [Int: [[Float]]] = [:]
+            for channel in decodedChannels {
+                guard (0..<format.channelCount).contains(channel) else { throw SampleStreamFailure.invalidChannel(channel) }
+                for range in ranges {
+                    try Task.checkCancellation()
+                    let piece = try await cache.flattenedSamples(sourceURL: sourceURL, source: source,
+                        witness: witness, interpretation: format, decoder: decoder, map: groupMap,
+                        channel: channel, frames: range, revision: revision)
+                    result[channel, default: []].append(piece)
+                }
+            }
+            try await cursor.verifyUnchanged()
+            return result
+        }
+    }
+
     @concurrent
     public static func readWindow(
         sourceURL: URL, source: SourceID, matching witness: RawSourceIdentity,

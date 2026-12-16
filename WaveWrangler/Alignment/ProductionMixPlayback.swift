@@ -232,7 +232,7 @@ actor PlaybackPCMQueue<Window: PlaybackPCMWindow> {
 /// required to render, refill, or pace a block; UI meters consume summaries on the playback clock.
 final class ProductionMixPlayback: Sendable {
     private struct State {
-        var controls: MixerLiveControls
+        var controls: MixerLiveControls?
         var metering = MixerConsoleMetering()
         var failure: (any Error)?
         var cycle: Range<Int64>?
@@ -246,20 +246,22 @@ final class ProductionMixPlayback: Sendable {
     private let canceled = Atomic<Bool>(false)
     private let diagnostics: ProductionPlaybackDiagnostics
     private let rawCache: ProductionPlaybackPCMCache
+    private let session: PlaybackVerification
 
     #if DEBUG
     var diagnosticsForTesting: ProductionPlaybackDiagnostics { diagnostics }
     #endif
 
     init(processor: MixerProcessor, runtime: AlignmentRuntime, model: ShowDocumentModel,
-         controls: MixerLiveControls, outputGeneration: UInt64, startup: ProductionPlaybackStartup? = nil,
+         controls: MixerLiveControls, outputGeneration: UInt64, session: PlaybackVerification,
          rawCache: ProductionPlaybackPCMCache = ProductionPlaybackPCMCache()) {
         self.processor = processor
         self.runtime = runtime
         self.model = model
         self.outputGeneration = outputGeneration
         self.rawCache = rawCache
-        diagnostics = ProductionPlaybackDiagnostics(processor: processor.diagnostics, startup: startup)
+        self.session = session
+        diagnostics = ProductionPlaybackDiagnostics(processor: processor.diagnostics, startup: session.startup)
         state = Mutex(State(controls: controls))
     }
 
@@ -287,7 +289,7 @@ final class ProductionMixPlayback: Sendable {
               onBufferDeadline: @escaping @MainActor @Sendable () -> Void) async throws {
         try check()
         let consumerStarted = ContinuousClock.now
-        try await runtime.withProductionConsumer(recipe: processor.recipe, model: model) { [self] consumer in
+        try await runtime.withProductionConsumer(recipe: processor.recipe, model: model, session: session) { [self] consumer in
             diagnostics.startup?.record(.consumer, since: consumerStarted)
             try check()
             try await playPrepared(consumer: consumer, output: output, startFrame: startFrame,
@@ -298,13 +300,15 @@ final class ProductionMixPlayback: Sendable {
     private func playPrepared(consumer: SupplementalClipConsumer, output: AlignmentAudioPlayback, startFrame: Int64?,
                               onBufferDeadline: @escaping @MainActor @Sendable () -> Void) async throws {
         let recipe = processor.recipe
+        try await rawCache.bind(to: session, recipe: recipe)
         let first = (startFrame ?? recipe.programFrames.lowerBound) - Int64(recipe.policy.prerollFrames)
         let inputFrames = (recipe.programFrames.lowerBound - Int64(recipe.policy.prerollFrames))..<recipe.programFrames.upperBound
-        let cache = ProductionCyclePCMCache(bounds: inputFrames) { [self] frames in
+        let cache = ProductionCyclePCMCache(bounds: inputFrames, origin: first) { [self] frames in
             try check()
             guard output.generation == outputGeneration else { throw CancellationError() }
             return try await rawCache.window(frames, startup: diagnostics.startup) { [self] frames in
-                try await runtime.productionPCM(recipe: recipe, model: model, frames: frames, consumer: consumer)
+                try await runtime.productionPCM(recipe: recipe, model: model, frames: frames, consumer: consumer,
+                                                session: session)
             }
         }
         func queueEnd(at frame: Int64) -> Int64 {
@@ -327,21 +331,21 @@ final class ProductionMixPlayback: Sendable {
             try await queue.waitUntilReady()
             diagnostics.startup?.record(.rawReserve, since: reserveStarted)
             let validationStarted = ContinuousClock.now
-            try await validate(recipe: recipe)
+            try await validate(recipe: recipe, verification: session.consumeChange() ? .full : .boundary)
             diagnostics.startup?.record(.validation, since: validationStarted)
             try check()
             // Bookmark/File Provider and full-map verification can exceed the processed horizon.
             // Keep checking even after the whole program is prefetched, without blocking live DSP.
             validation = Task { [self] in
                 do {
-                    while true {
-                        try await Task.sleep(for: .milliseconds(250))
+                    try await session.monitor { [self] level in
                         try check()
-                        try await validate(recipe: recipe)
+                        try await validate(recipe: recipe, verification: level)
                     }
                 } catch is CancellationError {
                 } catch {
                     invalidate(error)
+                    output.stop(ifCurrent: outputGeneration, preservingClock: true)
                 }
             }
             diagnostics.startup?.beginOutput()
@@ -422,23 +426,28 @@ final class ProductionMixPlayback: Sendable {
             validation?.cancel()
             await validation?.value
             await queue.stop()
+            try check()
         } catch {
             validation?.cancel()
             await validation?.value
             output.stop(ifCurrent: outputGeneration, preservingClock: true)
             await queue.stop()
+            if let failure = state.withLock({ $0.failure }) { throw failure }
             throw error
         }
     }
 
-    private func validate(recipe: MixerRecipe) async throws {
+    private func validate(recipe: MixerRecipe, verification: PlaybackVerification.Level = .full) async throws {
         try await diagnostics.measureAsync(.validation) { [self] in
-            try await runtime.validateProduction(recipe: recipe, model: model)
+            try await runtime.validateProduction(recipe: recipe, model: model, session: session, verification: verification)
         }
     }
 
     private func synchronizeControls() async throws {
-        let controls = state.withLock { $0.controls }
+        guard let controls = state.withLock({ state in
+            defer { state.controls = nil }
+            return state.controls
+        }) else { return }
         try await diagnostics.measureAsync(.controls) { [processor] in
             try await processor.setLiveControls(controls, submittedAt: .now)
         }

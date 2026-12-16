@@ -2,6 +2,7 @@ import Foundation
 import WWAlignPipeline
 import WWCore
 import WWMix
+import WWSources
 
 struct PlaybackCycleCursor {
     var frame: Int64
@@ -32,10 +33,70 @@ struct PlaybackCycleCursor {
     }
 }
 
+/// Ungained samples in original aligned coordinates, before cuts or speaker
+/// mutes. The runtime checks current access and the accepted map on both sides.
+struct PlaybackDialogueCache {
+    struct Key: Equatable {
+        let source: MixerSourceSnapshot
+        let generation: DeviceAccessGeneration
+        let channel: Int
+        let media: EpisodeMediaInputs
+    }
+    private struct Entry {
+        let key: Key
+        let frames: Range<Int64>
+        let samples: [Float]
+    }
+    private var entries: [Entry] = []
+    private var count = 0
+    private let sampleLimit = (16 << 20) / MemoryLayout<Float>.stride
+
+    mutating func insert(_ samples: [Float], frames: Range<Int64>, key: Key) {
+        guard !frames.isEmpty, samples.count == frames.count, samples.count <= sampleLimit else { return }
+        while entries.count >= 64 || count + samples.count > sampleLimit {
+            count -= entries.removeFirst().samples.count
+        }
+        entries.append(Entry(key: key, frames: frames, samples: samples))
+        count += samples.count
+    }
+
+    func samples(for frames: Range<Int64>, key: Key) -> [Float]? {
+        var cursor = frames.lowerBound
+        var result: [Float] = []
+        while cursor < frames.upperBound {
+            guard let hit = entries.last(where: { $0.frames.contains(cursor) && $0.key == key }) else { return nil }
+            if hit.frames == frames { return hit.samples }
+            let end = min(frames.upperBound, hit.frames.upperBound)
+            let lower = Int(cursor - hit.frames.lowerBound)
+            result.append(contentsOf: hit.samples[lower..<(lower + Int(end - cursor))])
+            cursor = end
+        }
+        return result
+    }
+}
+
 /// A small, controller-owned raw working set survives Stop. It retains no readers or access grants.
 actor ProductionPlaybackPCMCache {
     private var windows: [MixerPCMWindow] = []
     private let capacity = MixerLiveTiming.sourcePrefetchWindows + 3
+    private var generations: [SourceID: DeviceAccessGeneration]?
+
+    func bind(to session: PlaybackVerification, recipe: MixerRecipe) throws {
+        var current: [SourceID: DeviceAccessGeneration] = [:]
+        for source in recipe.routes.map(\.source) + recipe.audioSources {
+            guard let input = session.input(source.source), input.snapshot == source else {
+                throw MixerFailure.staleDependencies
+            }
+            guard let generation = input.access.mutationGeneration else {
+                generations = nil
+                windows.removeAll()
+                return
+            }
+            current[source.source] = generation
+        }
+        if generations != current { windows.removeAll() }
+        generations = current
+    }
 
     /// Transfer only whole, identical program spans. A shifted join or a moved clip
     /// must go back through the source renderer, never a same-offset cache hit.
@@ -45,11 +106,14 @@ actor ProductionPlaybackPCMCache {
         let retained = try windows.filter { window in
             try old.timeline.segments(in: window.frames) == new.timeline.segments(in: window.frames)
         }
-        return ProductionPlaybackPCMCache(windows: retained)
+        return ProductionPlaybackPCMCache(windows: retained, generations: generations)
     }
 
     init() {}
-    private init(windows: [MixerPCMWindow]) { self.windows = windows }
+    private init(windows: [MixerPCMWindow], generations: [SourceID: DeviceAccessGeneration]?) {
+        self.windows = windows
+        self.generations = generations
+    }
 
     func window(_ frames: Range<Int64>, startup: ProductionPlaybackStartup?,
                 prepare: @Sendable (Range<Int64>) async throws -> MixerPCMWindow) async throws -> MixerPCMWindow {
@@ -74,26 +138,36 @@ actor ProductionPlaybackPCMCache {
     #endif
 }
 
+/// Anchor the grid at Play, not episode zero. The first two windows never
+/// require a third decode; a cycle may still wrap to before the starting point.
+private struct PlaybackGrid {
+    let bounds: Range<Int64>
+    let width: Int64
+    let origin: Int64
+
+    func tile(at frame: Int64) -> Range<Int64> {
+        let offset = frame - origin
+        let index = offset < 0 ? (offset - width + 1) / width : offset / width
+        let key = origin + index * width
+        return max(bounds.lowerBound, key)..<min(bounds.upperBound, key + width)
+    }
+}
+
 /// Retain ungained cycle tiles and the current decode tile, never rendered/frozen controls.
 actor ProductionCyclePCMCache {
     private var tiles: [Int64: MixerPCMWindow] = [:]
-    private let bounds: Range<Int64>
+    private let grid: PlaybackGrid
     private let prepare: @Sendable (Range<Int64>) async throws -> MixerPCMWindow
 
-    init(bounds: Range<Int64>, prepare: @escaping @Sendable (Range<Int64>) async throws -> MixerPCMWindow) {
-        self.bounds = bounds
+    init(bounds: Range<Int64>, origin: Int64? = nil,
+         prepare: @escaping @Sendable (Range<Int64>) async throws -> MixerPCMWindow) {
+        grid = .init(bounds: bounds, width: Int64(MixerLiveTiming.sourceWindowFrames), origin: origin ?? bounds.lowerBound)
         self.prepare = prepare
     }
 
-    static func tile(at frame: Int64, within bounds: Range<Int64>) -> Range<Int64> {
-        let width = Int64(MixerLiveTiming.sourceWindowFrames)
-        let key = bounds.lowerBound + ((frame - bounds.lowerBound) / width) * width
-        return key..<min(bounds.upperBound, key + width)
-    }
-
     func window(_ frames: Range<Int64>, retaining cycle: Range<Int64>?) async throws -> MixerPCMWindow {
-        guard !frames.isEmpty, frames.lowerBound >= bounds.lowerBound,
-              frames.upperBound <= bounds.upperBound else { throw MixerFailure.incompletePCM }
+        guard !frames.isEmpty, frames.lowerBound >= grid.bounds.lowerBound,
+              frames.upperBound <= grid.bounds.upperBound else { throw MixerFailure.incompletePCM }
         tiles = tiles.filter { _, tile in
             tile.frames.contains(frames.lowerBound) || (cycle.map { $0.overlaps(tile.frames) } ?? false)
         }
@@ -101,7 +175,7 @@ actor ProductionCyclePCMCache {
         var tracks: [AudioTrackID: [[Float]]] = [:]
         var next = frames.lowerBound
         while next < frames.upperBound {
-            let range = Self.tile(at: next, within: bounds)
+            let range = grid.tile(at: next)
             let key = range.lowerBound
             let tile: MixerPCMWindow
             if let cached = tiles[key] { tile = cached }
@@ -141,30 +215,28 @@ struct SourcePCMWindow: PlaybackPCMWindow {
 
 actor SourceCyclePCMCache {
     private var tiles: [Int64: [SourceID: AlignmentAudioClip]] = [:]
-    private let bounds: Range<Int64>
-    private let width: Int64
+    private let grid: PlaybackGrid
     private let prepare: @Sendable ([SourceID], Range<Int64>) async throws -> [SourceID: AlignmentAudioClip]
 
-    init(bounds: Range<Int64>, width: Int64,
+    init(bounds: Range<Int64>, width: Int64, origin: Int64? = nil,
          prepare: @escaping @Sendable ([SourceID], Range<Int64>) async throws -> [SourceID: AlignmentAudioClip]) {
-        self.bounds = bounds
-        self.width = width
+        grid = .init(bounds: bounds, width: width, origin: origin ?? bounds.lowerBound)
         self.prepare = prepare
     }
 
     func window(_ frames: Range<Int64>, sources: [SourceID], retaining cycle: Range<Int64>?) async throws -> SourcePCMWindow {
-        guard !frames.isEmpty, frames.lowerBound >= bounds.lowerBound, frames.upperBound <= bounds.upperBound else {
+        guard !frames.isEmpty, frames.lowerBound >= grid.bounds.lowerBound, frames.upperBound <= grid.bounds.upperBound else {
             throw WaveformWindowError.invalidWindow
         }
         tiles = tiles.filter { key, _ in
-            let range = key..<min(bounds.upperBound, key + width)
+            let range = grid.tile(at: key)
             return range.contains(frames.lowerBound) || (cycle?.overlaps(range) ?? false)
         }
         var result: [SourceID: AlignmentAudioClip] = [:]
         var next = frames.lowerBound
         while next < frames.upperBound {
-            let key = bounds.lowerBound + ((next - bounds.lowerBound) / width) * width
-            let range = key..<min(bounds.upperBound, key + width)
+            let range = grid.tile(at: next)
+            let key = range.lowerBound
             var clips = tiles[key] ?? [:]
             let missing = sources.filter { clips[$0] == nil }
             if !missing.isEmpty {
@@ -178,6 +250,7 @@ actor SourceCyclePCMCache {
                 clips.merge(prepared) { _, new in new }
                 tiles[key] = clips
             }
+            if frames == range, clips.count == sources.count { return .init(frames: frames, clips: clips) }
             let last = min(frames.upperBound, range.upperBound)
             let slice = Int(next - key)..<Int(last - key)
             for source in sources {

@@ -82,6 +82,10 @@ After a cut, the mixer can reuse compatible effects without reloading them.
 It resets their playback history so sound from the previous pass does not
 carry into the new audition. The preparation overlay still appears when needed.
 
+Both listening modes can reuse unchanged audio after a cut. Each Play checks
+access again. If a required recording changes or becomes unavailable during
+playback, WaveWrangler stops rather than continuing with an old copy.
+
 Mixer **Solo/Mute** is temporary production listening, not a saved export choice
 or a source-role change. Use saved [speaker mute regions](transcription-and-editing.md#mute-only-one-speaker)
 for an intentional region edit.

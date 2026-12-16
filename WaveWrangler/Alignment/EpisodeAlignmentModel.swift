@@ -1988,7 +1988,9 @@ final class EpisodeAlignmentModel {
             guard let self else { return }
             do {
                 let compositionStarted = ContinuousClock.now
-                let program = try await runtime.playbackProgram(model: requestedModel, episode: episodeID)
+                let session = PlaybackVerification(startup: startup)
+                defer { session.finish() }
+                let program = try await runtime.playbackProgram(model: requestedModel, episode: episodeID, session: session)
                 guard generation == auditionGeneration else { throw CancellationError() }
                 let production = program.production
                 startup.record(.composition, since: compositionStarted)
@@ -2017,7 +2019,7 @@ final class EpisodeAlignmentModel {
                                             startFrame: schedule.firstFrame)
                 guard generation == auditionGeneration else { throw CancellationError() }
                 productionTimeline = timeline
-                let prepared = try mixer.makePlayback(output: audioPlayback, startup: startup)
+                let prepared = try mixer.makePlayback(output: audioPlayback, session: session)
                 @MainActor func currentCycle() throws -> Range<Int64>? {
                     let range = repeating == true ? requestedRange
                         : (permitsCycle && listening.cycleEnabled ? listening.cycleRange : nil)

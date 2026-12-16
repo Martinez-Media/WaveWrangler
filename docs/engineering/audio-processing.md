@@ -161,12 +161,20 @@ range selection into mixer preparation. Recheck program dependencies after
 native capture and validate the composition against the current episode in
 the recipe. This reuses geometry, never source access or processed samples.
 
-On a cold dialogue-only Play with inserts, one structured child prepares
-the first raw tile in parallel with Audio Unit loading. Both must complete;
-Stop cancels and joins preparation. `prefetchMs` overlaps `processorMs` and
-is not added to it. The normal queue consumes the exact tile, fills the
-remaining reserve and validates the sources again before output. Editor
-preparation, supplemental track admission and offline rendering are separate.
+Each Play owns a `PlaybackVerification` session. Resolve recordings once for
+the program and recipe; verify current access, the file witness, channels and
+accepted timing before using prepared samples. The [source checks](persistence-and-source-access.md)
+continue independently of the render queue. `WWAUDIO_CHECKS` reports aggregate
+startup counts, durations and reused dialogue frames, never media identifiers.
+
+Anchor the raw window grid at the requested frame minus preroll so an off-grid
+start does not decode a third tile for a two-window reserve. With inserts,
+prepare the first dialogue window alongside Audio Unit loading. Both must
+complete; Stop cancels and joins preparation. `prefetchMs` overlaps `processorMs`
+and is not added to it. A mixed start retains only that dialogue until its
+matching supplemental read. The first consumer owns the initial preparation
+receipts. Subsequent dialogue and clip reads can overlap, but a window requires
+both and a final source check. Offline jobs keep independent admission.
 
 After a cut-only edit an unobserved, stopped chain can transfer once to a
 fresh processor after retirement. Require a newly admitted recipe with
@@ -176,7 +184,11 @@ and verify timing, rebuild delay lines and clocks, and retire the old owner.
 `transferredChain` distinguishes this from a same-recipe warm restart. Only
 raw windows with identical timeline segments and unchanged projected clips
 can cross this boundary. A seam through a window or a shifted original range
-requires new samples; no processed audio crosses the edit.
+requires reassembly; no processed audio crosses the edit. The runtime can
+slice unchanged aligned samples across old window boundaries, then reapply
+the current cuts, insertion gaps and speaker mutes. Affine spans and both
+channels of a recording share one witnessed format check per batch; adaptive
+spans use the same pitch-preserving renderer as before.
 
 Append/refill registration shares one output-queue operation and clock
 observation; a reservation may complete before its continuation is installed
@@ -202,7 +214,9 @@ tokens and pool retirement prevent callbacks from releasing another session's
 buffers.
 
 Source listening prepares a bounded first window and shares a host clock across
-tracks. Optional newly audible sources join only at a freshly verified future
+tracks. Its producer waits on the same device-clock low-water signal as Mix
+instead of polling capacity every two milliseconds. Optional newly audible
+sources join only at a freshly verified future
 boundary. Follow Playhead pages at the viewport edge; manual panning disables
 follow without changing audio. Stop while playing/preparing preserves position;
 Stop when already stopped returns to Episode Start.
@@ -221,7 +235,11 @@ Scrub resumes and post-cut autoplay use ordinary transport instead.
 
 Ordinary witnessed audition PCM is process-local, limited to 16 MiB/64 entries
 and keyed by raw witness, full format/channel, map/accepted revision, output
-frames and recipe. Production raw preparation keeps its own eight-window cache.
+frames and recipe. The shared playback working set separately holds up to
+16 MiB/64 pre-mute, ungained aligned pieces keyed by media inputs, channel,
+verified source snapshot and access generation. Production raw preparation
+keeps its own eight-window cache. Changed or missing access generations
+prevent reuse across plays.
 Adaptive PCM uses binary `WWPCM1`, at most 16 five-second tiles/64 MiB with
 independent recipe and current source/map checks. None is a grant, a complete
 source copy or a persistent replacement recording.

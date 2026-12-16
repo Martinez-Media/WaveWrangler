@@ -66,6 +66,12 @@ controls should not invalidate unrelated raw media work. A dependency snapshot
 is not complete source admission: live witnesses, formats and access generations
 still need runtime checks.
 
+Each Source or Mix Play owns its own `PlaybackVerification` and joins its
+monitor before releasing inputs. `WWDecode` owns file observation and all
+descriptors; `WWSources` owns device-access snapshots. `AlignmentRuntime`
+shares only bounded, ungained dialogue samples across plays, never a playback
+grant. The mixer controller owns its separate raw program working set.
+
 ## Native ownership and seams
 
 All windows for one show share one `ShowDocument`, `ShowDocumentStore`, save

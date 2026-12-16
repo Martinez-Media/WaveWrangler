@@ -17,6 +17,33 @@ public struct SupplementalClipScheduler: Sendable {
 
     public init(recipe: MixerRecipe, preparation: NativeSourcePreparation,
                 admissions: [SourceID: SourceReadAdmission]) async throws {
+        let (scheduler, retentions) = try await Self.prepare(recipe: recipe, preparation: preparation,
+                                                           admissions: admissions)
+        for retention in retentions { await retention.release() }
+        try Task.checkCancellation()
+        self = scheduler
+    }
+
+    private init(recipe: MixerRecipe, preparation: NativeSourcePreparation, sources: [SourceID: Source]) {
+        self.recipe = recipe
+        self.preparation = preparation
+        self.sources = sources
+    }
+
+    /// The first play owns the initial retentions directly; do not release and
+    /// immediately reacquire them through a second full preparation.
+    public static func withPreparedConsumer<Value: Sendable>(
+        recipe: MixerRecipe, preparation: NativeSourcePreparation, admissions: [SourceID: SourceReadAdmission],
+        operation: @Sendable (SupplementalClipConsumer) async throws -> Value
+    ) async throws -> Value {
+        let (scheduler, retentions) = try await prepare(recipe: recipe, preparation: preparation, admissions: admissions)
+        let consumer = SupplementalClipConsumer(scheduler: scheduler, retentions: retentions)
+        return try await consumer.withLifetime(operation)
+    }
+
+    private static func prepare(recipe: MixerRecipe, preparation: NativeSourcePreparation,
+                                admissions: [SourceID: SourceReadAdmission]) async throws
+        -> (Self, [PreparedSourceRetention]) {
         var sources: [SourceID: Source] = [:]
         var admissionRetentions: [PreparedSourceRetention] = []
         do {
@@ -35,11 +62,7 @@ public struct SupplementalClipScheduler: Sendable {
             for retention in admissionRetentions { await retention.release() }
             throw error
         }
-        for retention in admissionRetentions { await retention.release() }
-        try Task.checkCancellation()
-        self.recipe = recipe
-        self.preparation = preparation
-        self.sources = sources
+        return (Self(recipe: recipe, preparation: preparation, sources: sources), admissionRetentions)
     }
 
     /// Cached scheduling metadata owns no storage receipts. Each active play/render admits and
@@ -65,16 +88,7 @@ public struct SupplementalClipScheduler: Sendable {
     public func withConsumer<Value: Sendable>(
         _ operation: @Sendable (SupplementalClipConsumer) async throws -> Value
     ) async throws -> Value {
-        let consumer = try await makeConsumer()
-        do {
-            let value = try await operation(consumer)
-            await consumer.release()
-            try Task.checkCancellation()
-            return value
-        } catch {
-            await consumer.release()
-            throw error
-        }
+        try await makeConsumer().withLifetime(operation)
     }
 
     /// Ordered occurrences are rendered independently, then summed before stereo track inserts.
@@ -172,6 +186,21 @@ public final class SupplementalClipConsumer: Sendable {
     private let released = Atomic<Bool>(false)
 
     public var recipe: MixerRecipe { scheduler.recipe }
+
+    fileprivate func withLifetime<Value: Sendable>(
+        _ operation: @Sendable (SupplementalClipConsumer) async throws -> Value
+    ) async throws -> Value {
+        do {
+            try Task.checkCancellation()
+            let value = try await operation(self)
+            await release()
+            try Task.checkCancellation()
+            return value
+        } catch {
+            await release()
+            throw error
+        }
+    }
 
     fileprivate init(scheduler: SupplementalClipScheduler, retentions: [PreparedSourceRetention]) {
         self.scheduler = scheduler

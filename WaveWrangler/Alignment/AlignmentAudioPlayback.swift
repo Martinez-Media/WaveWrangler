@@ -255,6 +255,15 @@ final class AlignmentAudioPlayback: @unchecked Sendable {
         return try await waitForProductionCapacity(waiter)
     }
 
+    func waitForSourceCapacity(generation: UInt64) async throws {
+        let waiter = ProductionPlaybackRefill.Waiter()
+        try queue.sync {
+            guard sessionGeneration == generation else { throw CancellationError() }
+            graph.waitForSourceCapacity(waiter)
+        }
+        _ = try await waitForProductionCapacity(waiter)
+    }
+
     func waitForProductionCapacity(_ waiter: ProductionPlaybackRefill.Waiter) async throws -> ContinuousClock.Instant? {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -522,9 +531,9 @@ private final class AlignmentAudioPlaybackGraph: @unchecked Sendable {
             return
         }
         updateClock(elapsed: elapsed)
-        if productionPlayer != nil {
+        if productionPlayer != nil || !transportSources.starts.isEmpty {
             let remaining = max(0, scheduled.duration - elapsed)
-            if !finalBuffer {
+            if !finalBuffer, productionPlayer != nil {
                 productionDiagnostics?.recordBufferedFrames(Int64((remaining * Double(MixerRecipe.sampleRate)).rounded(.down)))
             }
             // Detect exhaustion before waking a producer: starvation is not available capacity.
@@ -552,6 +561,11 @@ private final class AlignmentAudioPlaybackGraph: @unchecked Sendable {
                 self?.clearTerminalClock(generation: stoppedGeneration)
             }
         }
+    }
+
+    func waitForSourceCapacity(_ waiter: ProductionPlaybackRefill.Waiter) {
+        if let failure { waiter.finish(.failure(failure)) }
+        else { productionRefill.register(waiter, bufferedSeconds: bufferedSeconds) }
     }
 
     func waitForProductionCapacity(_ waiter: ProductionPlaybackRefill.Waiter, bufferedSeconds: Double) {
