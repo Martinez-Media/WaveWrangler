@@ -68,11 +68,16 @@ actor AlignmentRuntime {
     #if DEBUG
     private var seededFixtureDependents: Set<EpisodeID> = []
     private var productionValidationHook: (@Sendable () async throws -> Void)?
+    private var productionPrefetchHook: (@Sendable () async throws -> Void)?
     private(set) var productionRecipeConstructionCount = 0
     private(set) var programCompositionCount = 0
 
     func setProductionValidationHookForTesting(_ hook: (@Sendable () async throws -> Void)?) {
         productionValidationHook = hook
+    }
+
+    func setProductionPrefetchHookForTesting(_ hook: (@Sendable () async throws -> Void)?) {
+        productionPrefetchHook = hook
     }
 
     nonisolated var nativeCacheRootForTesting: URL { nativeCacheRoot }
@@ -1372,6 +1377,24 @@ actor AlignmentRuntime {
         }
     }
 
+    func prefetchProductionStart(recipe: MixerRecipe, model: ShowDocumentModel, startFrame: Int64?,
+                                 cache: ProductionPlaybackPCMCache, startup: ProductionPlaybackStartup?) async throws {
+        guard let startFrame, recipe.programFrames.contains(startFrame), recipe.audioTracks.isEmpty,
+              !recipe.master.inserts.isEmpty || recipe.routes.contains(where: { !$0.strip.inserts.isEmpty })
+        else { return }
+        let start = ContinuousClock.now
+        let preroll = Int64(recipe.policy.prerollFrames)
+        let bounds = (recipe.programFrames.lowerBound - preroll)..<recipe.programFrames.upperBound
+        let frames = ProductionCyclePCMCache.tile(at: startFrame - preroll, within: bounds)
+        #if DEBUG
+        try await productionPrefetchHook?()
+        #endif
+        _ = try await cache.window(frames, startup: nil) { [self] frames in
+            try await productionPCM(recipe: recipe, model: model, frames: frames)
+        }
+        startup?.record(.prefetch, since: start)
+    }
+
     func productionPCM(recipe: MixerRecipe, model: ShowDocumentModel, frames: Range<Int64>,
                        consumer: SupplementalClipConsumer? = nil) async throws -> MixerPCMWindow {
         guard !frames.isEmpty, frames.count <= MixerRecipe.maximumWindowFrames,
@@ -1419,6 +1442,8 @@ actor AlignmentRuntime {
         if let consumer {
             guard consumer.recipe == recipe else { throw MixerFailure.staleDependencies }
             tracks = try await consumer.read(frames)
+        } else if recipe.audioTracks.isEmpty {
+            tracks = [:]
         } else {
             let scheduler = try await productionScheduler(recipe: recipe, model: model)
             tracks = try await scheduler.read(frames)

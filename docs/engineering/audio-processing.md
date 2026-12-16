@@ -161,6 +161,23 @@ range selection into mixer preparation. Recheck program dependencies after
 native capture and validate the composition against the current episode in
 the recipe. This reuses geometry, never source access or processed samples.
 
+On a cold dialogue-only Play with inserts, one structured child prepares
+the first raw tile in parallel with Audio Unit loading. Both must complete;
+Stop cancels and joins preparation. `prefetchMs` overlaps `processorMs` and
+is not added to it. The normal queue consumes the exact tile, fills the
+remaining reserve and validates the sources again before output. Editor
+preparation, supplemental track admission and offline rendering are separate.
+
+After a cut-only edit an unobserved, stopped chain can transfer once to a
+fresh processor after retirement. Require a newly admitted recipe with
+matching media, route order, source witnesses, formats, effects and policy.
+Never transfer a failed graph or one exposed for native editing. Reset units
+and verify timing, rebuild delay lines and clocks, and retire the old owner.
+`transferredChain` distinguishes this from a same-recipe warm restart. Only
+raw windows with identical timeline segments and unchanged projected clips
+can cross this boundary. A seam through a window or a shifted original range
+requires new samples; no processed audio crosses the edit.
+
 Append/refill registration shares one output-queue operation and clock
 observation; a reservation may complete before its continuation is installed
 and must finish exactly once on stop/cancel. UI progress reads an immutable

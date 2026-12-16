@@ -205,16 +205,7 @@ struct MixerProcessorTests {
         #expect(output.masterMeters[0].peak == 1 && output.masterMeters[1].peak == 0.5)
     }
 
-    @Test(arguments: [false, true], [
-        (false, false, false), (true, false, false),
-        (false, true, false), (true, true, false),
-        (false, false, true), (true, false, true)
-    ])
-    func speechGateIsSampleClockedThroughLatencySeekPrerollAndFlush(
-        seeking: Bool, configuration: (restricted: Bool, live: Bool, offline: Bool)
-    ) async throws {
-        let restricted = configuration.restricted
-        let f = MixFixture(), track = AudioTrack(name: "Unaffected music")
+    private func alignedEpisode(_ f: MixFixture) throws -> Episode {
         var episode = f.episode
         let occurrence = try SourceOccurrence(source: f.source.id, nominalRate: NominalRate(48_000), frameCount: 48_000)
         let group = RecorderGroupID(), epoch = RecordingEpochID()
@@ -230,6 +221,59 @@ struct MixerProcessorTests {
         ])
         episode.alignment = .init(maps: [.init(revision: 1, inputs: .init(sources: [.init(sourceID: f.source.id)]),
             map: try JSONDecoder().decode(EmbeddedJSON.self, from: JSONEncoder().encode(map)))], acceptedRevision: 1)
+        return episode
+    }
+
+    @Test func cutTransferResetsDecayAndLatencyAndRetiresOnlyTheCompatibleGraph() async throws {
+        let f = MixFixture()
+        var episode = try alignedEpisode(f)
+        let unit = try generated(.decay, channels: 2, latency: 23)
+        episode.mix = .init(master: .init(inserts: [unit.slot]))
+        func recipe(_ episode: Episode, start: Int64) throws -> MixerRecipe {
+            try MixerRecipe(episode: episode, sources: [f.snapshot(f.source)],
+                programFrames: start..<4096,
+                composition: ProgramTimeline(episode: episode, dialogueFrames: 0..<48_000).composition())
+        }
+        let prior = try recipe(episode, start: 0)
+        let processor = try MixerProcessor(recipe: prior, speakerUnits: [[]], masterUnits: [unit], livePlayback: true)
+        let reference = prior.routes[0].reference
+        _ = try await processor.process(.init(frames: 0..<512, channels: [reference: .init(repeating: 1, count: 512)]))
+        episode.cleanup = .init(manualCuts: [.init(alignmentRevision: 1, startFrame: 200, endFrame: 300)])
+        let next = try recipe(episode, start: 123)
+        var changed = episode
+        changed.mix?.master.inserts.removeAll()
+        let incompatible = try recipe(changed, start: 123)
+        let refused = try await processor.transferAfterCut(to: incompatible)
+        #expect(refused == nil)
+        let replacement = try #require(try await processor.transferAfterCut(to: next))
+        try await replacement.beginPlaybackPass(at: 123)
+        let clean = try await replacement.process(.init(frames: 123..<635,
+            channels: [reference: .init(repeating: 0, count: 512)]))
+        #expect(clean.firstFrame == 123 && clean.frameCount == 489)
+        #expect(clean.channels.allSatisfy { $0.allSatisfy { $0 == 0 } })
+        await #expect(throws: MixerFailure.staleDependencies) { try await processor.captureDocumentStates() }
+        await #expect(throws: MixerFailure.staleDependencies) {
+            try await processor.restartPlayback(controls: .init(recipe: prior))
+        }
+        let edited = try MixerProcessor(recipe: prior, speakerUnits: [[]],
+            masterUnits: [generated(.identity, channels: 2)], livePlayback: true)
+        let slot = try #require(await edited.unitStatuses().first?.slot)
+        _ = try await edited.editor(slot: slot)
+        let exposed = try await edited.transferAfterCut(to: next)
+        #expect(exposed == nil)
+    }
+
+    @Test(arguments: [false, true], [
+        (false, false, false), (true, false, false),
+        (false, true, false), (true, true, false),
+        (false, false, true), (true, false, true)
+    ])
+    func speechGateIsSampleClockedThroughLatencySeekPrerollAndFlush(
+        seeking: Bool, configuration: (restricted: Bool, live: Bool, offline: Bool)
+    ) async throws {
+        let restricted = configuration.restricted
+        let f = MixFixture(), track = AudioTrack(name: "Unaffected music")
+        var episode = try alignedEpisode(f)
         episode.cleanup = .init(workingRange: .init(alignmentRevision: 1, tracksIn: 0.02, tracksOut: 0.06))
         episode.productionRange = .init(start: .absolute(frame: 0), end: .absolute(frame: 4096), restrictSpeech: restricted)
         episode.audioArrangement = .init(tracks: [track])

@@ -37,6 +37,20 @@ actor ProductionPlaybackPCMCache {
     private var windows: [MixerPCMWindow] = []
     private let capacity = MixerLiveTiming.sourcePrefetchWindows + 3
 
+    /// Transfer only whole, identical program spans. A shifted join or a moved clip
+    /// must go back through the source renderer, never a same-offset cache hit.
+    func retainingUnchangedWindows(from prior: MixerRecipe, to next: MixerRecipe) throws -> ProductionPlaybackPCMCache {
+        guard next.isCutRevision(of: prior), let old = prior.composition, let new = next.composition,
+              old.clips == new.clips else { return ProductionPlaybackPCMCache() }
+        let retained = try windows.filter { window in
+            try old.timeline.segments(in: window.frames) == new.timeline.segments(in: window.frames)
+        }
+        return ProductionPlaybackPCMCache(windows: retained)
+    }
+
+    init() {}
+    private init(windows: [MixerPCMWindow]) { self.windows = windows }
+
     func window(_ frames: Range<Int64>, startup: ProductionPlaybackStartup?,
                 prepare: @Sendable (Range<Int64>) async throws -> MixerPCMWindow) async throws -> MixerPCMWindow {
         try Task.checkCancellation()
@@ -71,10 +85,15 @@ actor ProductionCyclePCMCache {
         self.prepare = prepare
     }
 
+    static func tile(at frame: Int64, within bounds: Range<Int64>) -> Range<Int64> {
+        let width = Int64(MixerLiveTiming.sourceWindowFrames)
+        let key = bounds.lowerBound + ((frame - bounds.lowerBound) / width) * width
+        return key..<min(bounds.upperBound, key + width)
+    }
+
     func window(_ frames: Range<Int64>, retaining cycle: Range<Int64>?) async throws -> MixerPCMWindow {
         guard !frames.isEmpty, frames.lowerBound >= bounds.lowerBound,
               frames.upperBound <= bounds.upperBound else { throw MixerFailure.incompletePCM }
-        let width = Int64(MixerLiveTiming.sourceWindowFrames)
         tiles = tiles.filter { _, tile in
             tile.frames.contains(frames.lowerBound) || (cycle.map { $0.overlaps(tile.frames) } ?? false)
         }
@@ -82,8 +101,8 @@ actor ProductionCyclePCMCache {
         var tracks: [AudioTrackID: [[Float]]] = [:]
         var next = frames.lowerBound
         while next < frames.upperBound {
-            let key = bounds.lowerBound + ((next - bounds.lowerBound) / width) * width
-            let range = key..<min(bounds.upperBound, key + width)
+            let range = Self.tile(at: next, within: bounds)
+            let key = range.lowerBound
             let tile: MixerPCMWindow
             if let cached = tiles[key] { tile = cached }
             else {
@@ -96,6 +115,7 @@ actor ProductionCyclePCMCache {
                       }) else { throw MixerFailure.incompletePCM }
                 tiles[key] = tile
             }
+            if tile.frames == frames { return tile }
             let last = min(frames.upperBound, range.upperBound)
             let slice = Int(next - key)..<Int(last - key)
             for (reference, samples) in tile.channels { channels[reference, default: []].append(contentsOf: samples[slice]) }

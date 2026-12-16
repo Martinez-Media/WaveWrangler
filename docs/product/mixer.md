@@ -78,6 +78,9 @@ not evidence that its latest state has been saved.
 **Production Mix** includes production Primaries, saved cuts and speaker mute regions,
 supplemental Audio Clips and fades, speaker processing, and Master processing.
 It follows Episode Start/End and any enabled speaker-boundary restriction.
+After a cut, the mixer can reuse compatible effects without reloading them.
+It resets their playback history so sound from the previous pass does not
+carry into the new audition. The preparation overlay still appears when needed.
 
 Mixer **Solo/Mute** is temporary production listening, not a saved export choice
 or a source-role change. Use saved [speaker mute regions](transcription-and-editing.md#mute-only-one-speaker)

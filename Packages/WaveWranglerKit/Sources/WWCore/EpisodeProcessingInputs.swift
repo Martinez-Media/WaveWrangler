@@ -44,10 +44,17 @@ public struct EpisodeProcessingInputs: Sendable, Equatable {
 
     /// Live fader updates may change mix controls, never the prepared program or source geometry.
     public func hasSameProgramInputs(as other: Self) -> Bool {
-        media == other.media && manualCuts == other.manualCuts
-            && speakerMuteRegions == other.speakerMuteRegions
+        manualCuts == other.manualCuts && hasSameNonCutInputs(as: other)
+    }
+
+    private func hasSameNonCutInputs(as other: Self) -> Bool {
+        media == other.media && speakerMuteRegions == other.speakerMuteRegions
             && productionRange == other.productionRange
             && audioArrangement == other.audioArrangement && audioSources == other.audioSources
+    }
+
+    public func differsOnlyByCuts(from other: Self) -> Bool {
+        manualCuts != other.manualCuts && mix == other.mix && hasSameNonCutInputs(as: other)
     }
 
     /// Native-state capture is required before replacing program inputs or insert chains, not live levels.

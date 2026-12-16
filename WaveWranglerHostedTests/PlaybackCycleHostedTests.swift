@@ -35,6 +35,38 @@ struct PlaybackCycleHostedTests {
         #expect(decodes.withLock { $0 } == 13)
     }
 
+    @Test func cutCacheKeepsOnlyUnchangedOriginalFrameMappings() async throws {
+        let f = try await MixerHostedTests().ready(durationSeconds: 8)
+        defer { f.close() }
+        let model = f.document.store.residentModel
+        let episode = try #require(model.episode(f.model.episodeID))
+        let revision = try #require(episode.alignment?.acceptedRevision)
+        let prior = try await f.runtime.mixerRecipe(model: model, episode: episode.id, programFrames: 0..<144_000)
+        let cut = ManualEpisodeCut(alignmentRevision: revision, startFrame: 60_000, endFrame: 66_000)
+        let edited = try model.settingCleanup(EpisodeCleanup(manualCuts: [cut]), in: episode.id)
+        let next = try await f.runtime.mixerRecipe(model: edited, episode: episode.id, programFrames: 0..<144_000)
+        let cache = ProductionPlaybackPCMCache()
+        let ranges: [Range<Int64>] = [0..<48_000, 48_000..<96_000, 96_000..<144_000]
+        let runtime = f.runtime
+        for range in ranges {
+            _ = try await cache.window(range, startup: nil) { frames in
+                try await runtime.productionPCM(recipe: prior, model: model, frames: frames)
+            }
+        }
+        let carried = try await cache.retainingUnchangedWindows(from: prior, to: next)
+        let prepared = Mutex<[Range<Int64>]>([])
+        for range in ranges {
+            let actual = try await carried.window(range, startup: nil) { frames in
+                prepared.withLock { $0.append(frames) }
+                return try await runtime.productionPCM(recipe: next, model: edited, frames: frames)
+            }
+            let expected = try await runtime.productionPCM(recipe: next, model: edited, frames: range)
+            let matches = actual.channels == expected.channels
+            #expect(matches)
+        }
+        #expect(prepared.withLock { $0 } == Array(ranges.dropFirst()))
+    }
+
     @Test func cyclesCatchAtTheEndWithoutSeekingAtEnableTime() {
         var cursor = PlaybackCycleCursor(frame: 0, end: 100)
         #expect(cursor.next(maximumFrames: 15, cycle: 10..<20) == 0..<15)

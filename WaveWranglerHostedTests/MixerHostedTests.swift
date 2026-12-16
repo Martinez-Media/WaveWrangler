@@ -206,6 +206,80 @@ struct MixerHostedTests {
         }
     }
 
+    @Test func stoppingDuringFirstTileCancelsAndJoinsThePrefetch() async throws {
+        let f = try await ready(durationSeconds: 8)
+        defer { f.close() }
+        try insert(try appleSlot(), into: f)
+        try await save(f.document)
+        f.model.load()
+        let entered = Mutex(false), canceled = Mutex(false)
+        await f.runtime.setProductionPrefetchHookForTesting {
+            entered.withLock { $0 = true }
+            do { try await Task.sleep(for: .seconds(3)) }
+            catch is CancellationError {
+                canceled.withLock { $0 = true }
+                throw CancellationError()
+            }
+        }
+        f.model.playProductionMix(interval: 1.25...4, repeating: false)
+        try await wait { entered.withLock { $0 } || f.model.lastError != nil }
+        try #require(entered.withLock { $0 })
+        f.model.stopAudition()
+        try await f.runtime.productionRetirements.wait()
+        let clock = f.model.playbackClockForTesting?.startSeconds
+        let pending = f.model.mixer.pendingStateOperations
+        #expect(canceled.withLock { $0 } && clock == nil && pending == 0)
+        await f.runtime.setProductionPrefetchHookForTesting(nil)
+        f.model.playProductionMix(interval: 1.25...4, repeating: false)
+        try await wait { f.model.isAuditioning || f.model.lastError != nil }
+        let retry = f.model.playbackClockForTesting?.startSeconds
+        #expect(retry == 1.25)
+        f.model.stopAudition()
+        try await f.runtime.productionRetirements.wait()
+    }
+
+    @Test func productionStartsWithAnInsertAcrossSuccessiveCuts() async throws {
+        let f = try await ready(durationSeconds: 12)
+        defer { f.close() }
+        let window = owner(f)
+        defer { withExtendedLifetime(window) {} }
+        try insert(try appleSlot(), into: f)
+        try await save(f.document)
+        f.model.load()
+        let episode = try #require(f.document.store.residentModel.episode(f.model.episodeID))
+        let revision = try #require(episode.alignment?.acceptedRevision)
+        var cuts: [ManualEpisodeCut] = []
+        for pass in 0...3 {
+            if pass > 0 {
+                let frame = Int64(pass) * 48_000 + 12_000
+                cuts.append(ManualEpisodeCut(alignmentRevision: revision, startFrame: frame, endFrame: frame + 6_000))
+                let cleanup = EpisodeCleanup(manualCuts: cuts)
+                try #require(f.document.store.apply("Cut", { model throws(DomainError) in
+                    try model.settingCleanup(cleanup, in: episode.id)
+                }))
+                f.model.load()
+            }
+            f.model.playProductionMix(interval: 0...8, repeating: false)
+            try await wait(f.model.lastError ?? f.model.auditionLabel) {
+                f.model.isAuditioning || f.model.lastError != nil
+            }
+            let failure = f.model.lastError
+            try #require(failure == nil)
+            let snapshot = try #require(f.model.mixer.playbackDiagnosticsForTesting?.startup?.snapshot)
+            let elapsed = try #require(snapshot.elapsed)
+            let cutCount = f.model.mixer.processor?.recipe.dependencies.manualCuts.count
+            #expect(cutCount == pass)
+            #expect(snapshot.transferredChain == (pass > 0))
+            if pass > 0 {
+                #expect(snapshot.cachedWindows >= min(2, pass))
+                #expect(snapshot.stages[.prefetch] == nil)
+            }
+            print("INSERT_CUT pass=\(pass) scheduled=\(elapsed) transfer=\(snapshot.transferredChain) cached=\(snapshot.cachedWindows) stages=\(snapshot.stages)")
+            f.model.stopAudition()
+            try await f.runtime.productionRetirements.wait()
+        }
+    }
+
     @Test func productionRestartMeasuresColdAndRepeatedStarts() async throws {
         let f = try await ready(durationSeconds: 12)
         defer { f.close() }
@@ -227,7 +301,8 @@ struct MixerHostedTests {
             if pass == 0 {
                 firstProcessor = f.model.mixer.processor
                 firstRevision = f.model.mixer.instanceRevision
-                #expect(!startup.reusedProcessor && startup.cachedWindows == 0)
+                #expect(!startup.reusedProcessor && !startup.transferredChain)
+                #expect(startup.stages[.prefetch] != nil && startup.cachedWindows == 1)
             } else {
                 #expect(startup.reusedProcessor && startup.cachedWindows >= 2)
                 #expect(f.model.mixer.processor === firstProcessor && f.model.mixer.instanceRevision == firstRevision)

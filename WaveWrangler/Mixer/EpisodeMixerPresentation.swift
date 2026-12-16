@@ -240,7 +240,7 @@ final class EpisodeMixerPresentation {
             model.stopAudition()
             if controller?.hasObservedState != true {
                 dismissEditorsAfterCapture()
-                controller?.invalidatePreparedInstance()
+                controller?.invalidatePreparedInstance(retainingForCut: episode)
             }
         }
     }

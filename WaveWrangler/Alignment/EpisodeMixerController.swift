@@ -28,6 +28,7 @@ final class EpisodeMixerController {
     var masterMuted = false { didSet { refreshPlaybackControls() } }
     @ObservationIgnored private var playback: ProductionMixPlayback?
     @ObservationIgnored private var rawPlaybackCache = ProductionPlaybackPCMCache()
+    @ObservationIgnored private var cutCandidate: (processor: MixerProcessor, cache: ProductionPlaybackPCMCache)?
     @ObservationIgnored private var canRestartProcessor = false
     @ObservationIgnored private(set) var processor: MixerProcessor?
     @ObservationIgnored private var snapshot: ShowDocumentModel?
@@ -73,7 +74,7 @@ final class EpisodeMixerController {
 
     func prepare(programFrames: Range<Int64>, policy: MixerRenderPolicy = .init(),
                  startup: ProductionPlaybackStartup? = nil,
-                 program: AlignmentRuntime.PlaybackProgram? = nil) async throws -> MixerRecipe {
+                 program: AlignmentRuntime.PlaybackProgram? = nil, startFrame: Int64? = nil) async throws -> MixerRecipe {
         let presentations = document.map {
             ShowWindowRegistry.states(for: $0.store).filter { $0.alignmentModel?.mixer === self }.map(\.mixerPresentation)
         } ?? []
@@ -85,23 +86,38 @@ final class EpisodeMixerController {
         startup?.record(.retirement, since: retirementStarted)
         await suspendEditorObservation()
         do {
-            let canceled = Mutex(false)
+            let preparation = Mutex((canceled: false, loading: Optional<Task<MixerRecipe, Error>>.none))
             return try await withTaskCancellationHandler {
                 try await operations.run { [self] in
-                    if canceled.withLock({ $0 }) { throw CancellationError() }
+                    if preparation.withLock({ $0.canceled }) { throw CancellationError() }
                     let captureStarted = ContinuousClock.now
                     if nativeStateBaseline != nil { try await captureState(coalescing: key) }
-                    if canceled.withLock({ $0 }) { throw CancellationError() }
+                    if preparation.withLock({ $0.canceled }) { throw CancellationError() }
                     startup?.record(.stateCapture, since: captureStarted)
                     document?.store.endCoalescing()
                     presentations.forEach { $0.dismissEditorsAfterCapture() }
-                    let recipe = try await load(programFrames: programFrames, policy: policy, startup: startup,
-                                                program: program)
-                    if canceled.withLock({ $0 }) { throw CancellationError() }
+                    let loading = Task { @MainActor in
+                        try Task.checkCancellation()
+                        return try await self.load(programFrames: programFrames, policy: policy, startup: startup,
+                                                   program: program, startFrame: startFrame)
+                    }
+                    // The operation queue shields capture from cancellation. Only the
+                    // subsequent graph/PCM load belongs to the cancelable transport.
+                    let canceled = preparation.withLock {
+                        $0.loading = loading
+                        return $0.canceled
+                    }
+                    if canceled { loading.cancel() }
+                    let recipe = try await loading.value
+                    if preparation.withLock({ $0.canceled }) { throw CancellationError() }
                     return recipe
                 }
             } onCancel: {
-                canceled.withLock { $0 = true }
+                let loading = preparation.withLock {
+                    $0.canceled = true
+                    return $0.loading
+                }
+                loading?.cancel()
             }
         } catch {
             presentations.forEach { $0.restoreEditorsAfterBarrier() }
@@ -110,7 +126,8 @@ final class EpisodeMixerController {
     }
 
     private func load(programFrames: Range<Int64>, policy: MixerRenderPolicy,
-                      startup: ProductionPlaybackStartup?, program: AlignmentRuntime.PlaybackProgram?) async throws -> MixerRecipe {
+                      startup: ProductionPlaybackStartup?, program: AlignmentRuntime.PlaybackProgram?,
+                      startFrame: Int64?) async throws -> MixerRecipe {
         playback?.cancel()
         playback = nil
         if canRestartProcessor, let processor, processor.recipe.programFrames == programFrames,
@@ -138,6 +155,8 @@ final class EpisodeMixerController {
                 throw error
             }
         }
+        let candidate = cutCandidate
+        cutCandidate = nil
         canRestartProcessor = false
         rawPlaybackCache = ProductionPlaybackPCMCache()
         generation &+= 1
@@ -158,16 +177,32 @@ final class EpisodeMixerController {
             let recipe = try await runtime.mixerRecipe(model: model, episode: episodeID,
                 programFrames: programFrames, policy: policy, program: program)
             startup?.record(.recipe, since: recipeStarted)
+            try Task.checkCancellation()
+            guard generation == self.generation else { throw CancellationError() }
             let processorStarted = ContinuousClock.now
-            let loaded = try await MixerProcessor.load(recipe: recipe, livePlayback: true)
+            let loaded: MixerProcessor
+            let cache: ProductionPlaybackPCMCache
+            if let candidate, let transferred = try await candidate.processor.transferAfterCut(to: recipe) {
+                loaded = transferred
+                startup?.record(.processor, since: processorStarted)
+                cache = try await candidate.cache.retainingUnchangedWindows(from: candidate.processor.recipe, to: recipe)
+                startup?.transferredChain()
+            } else {
+                cache = rawPlaybackCache
+                async let firstTile: Void = runtime.prefetchProductionStart(recipe: recipe, model: model,
+                    startFrame: startFrame, cache: cache, startup: startup)
+                loaded = try await MixerProcessor.load(recipe: recipe, livePlayback: true)
+                startup?.record(.processor, since: processorStarted)
+                try await firstTile
+            }
             let statuses = await loaded.unitStatuses()
-            startup?.record(.processor, since: processorStarted)
             try Task.checkCancellation()
             guard self.generation == generation,
                   document.store.residentModel.hasSameProcessingInputs(as: model, in: episodeID) else {
                 throw MixerFailure.staleDependencies
             }
             processor = loaded
+            rawPlaybackCache = cache
             instanceRevision &+= 1
             snapshot = model
             expectedMix = model.episode(episodeID)?.mix ?? EpisodeMixState()
@@ -572,8 +607,14 @@ final class EpisodeMixerController {
     }
 
     /// Only after the awaited capture barrier; the next editor/play loads the resulting document.
-    func invalidatePreparedInstance() {
+    func invalidatePreparedInstance(retainingForCut episode: Episode? = nil) {
         precondition(editorPolling == nil)
+        if let episode, let processor, canRestartProcessor, !hasObservedState, operations.pending == 0,
+           EpisodeProcessingInputs(episode).differsOnlyByCuts(from: processor.recipe.dependencies) {
+            cutCandidate = (processor, rawPlaybackCache)
+        } else {
+            cutCandidate = nil
+        }
         generation &+= 1
         editorObservationGeneration &+= 1
         editorObservationCancellation?.cancel()
@@ -600,6 +641,7 @@ final class EpisodeMixerController {
     }
 
     func fail(_ error: Error) {
+        cutCandidate = nil
         canRestartProcessor = false
         playback?.invalidate(error)
         rawPlaybackCache = ProductionPlaybackPCMCache()

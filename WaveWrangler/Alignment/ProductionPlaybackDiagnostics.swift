@@ -7,7 +7,7 @@ import WWMix
 final class ProductionPlaybackStartup: Sendable {
     enum Mode: String, Sendable { case source, mix }
     enum Stage: String, CaseIterable, Sendable {
-        case composition, retirement, stateCapture, recipe, processor, consumer, rawReserve, validation, output
+        case composition, retirement, stateCapture, recipe, processor, prefetch, consumer, rawReserve, validation, output
     }
 
     struct Snapshot: Sendable {
@@ -15,6 +15,7 @@ final class ProductionPlaybackStartup: Sendable {
         var elapsed: Duration?
         var lead: Duration?
         var reusedProcessor = false
+        var transferredChain = false
         var cachedWindows = 0
         fileprivate var outputStarted: ContinuousClock.Instant?
     }
@@ -30,6 +31,7 @@ final class ProductionPlaybackStartup: Sendable {
     }
 
     func reusedProcessor() { state.withLock { $0.reusedProcessor = true } }
+    func transferredChain() { state.withLock { $0.transferredChain = true } }
     func reusedWindow() { state.withLock { $0.cachedWindows += 1 } }
     func beginOutput() { state.withLock { $0.outputStarted = .now } }
 
@@ -45,7 +47,7 @@ final class ProductionPlaybackStartup: Sendable {
         let stages = Stage.allCases.map {
             "\($0.rawValue)Ms=\(ProductionPlaybackDiagnostics.milliseconds(report.stages[$0] ?? .zero))"
         }.joined(separator: " ")
-        Self.logger.info("WWAUDIO_STARTUP mode=\(mode.rawValue, privacy: .public) elapsedMs=\(ProductionPlaybackDiagnostics.milliseconds(report.elapsed ?? .zero), privacy: .public) leadMs=\(lead * 1000) warmProcessor=\(report.reusedProcessor) cachedWindows=\(report.cachedWindows) \(stages, privacy: .public)")
+        Self.logger.info("WWAUDIO_STARTUP mode=\(mode.rawValue, privacy: .public) elapsedMs=\(ProductionPlaybackDiagnostics.milliseconds(report.elapsed ?? .zero), privacy: .public) leadMs=\(lead * 1000) warmProcessor=\(report.reusedProcessor) transferredChain=\(report.transferredChain) cachedWindows=\(report.cachedWindows) \(stages, privacy: .public)")
     }
 
     static func reportCut(started: ContinuousClock.Instant, detail: Bool, tracks: Int, covered: Int) {

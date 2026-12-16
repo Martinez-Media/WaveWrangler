@@ -2013,7 +2013,8 @@ final class EpisodeAlignmentModel {
                 let schedule = try AlignedAuditionSchedule(startSeconds: start, endSeconds: last)
                 let frames = schedule.firstFrame..<schedule.endFrame
                 let bounds = requestedRange == nil ? extent : frames
-                _ = try await mixer.prepare(programFrames: bounds, startup: startup, program: program)
+                _ = try await mixer.prepare(programFrames: bounds, startup: startup, program: program,
+                                            startFrame: schedule.firstFrame)
                 guard generation == auditionGeneration else { throw CancellationError() }
                 productionTimeline = timeline
                 let prepared = try mixer.makePlayback(output: audioPlayback, startup: startup)

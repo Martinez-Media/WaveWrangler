@@ -94,7 +94,10 @@ through payload consumption; live dependencies and unfinished jobs pin metadata.
 Retirement drops disposable registrations, not canonical history or verified files.
 `AlignmentAudioPlayback` owns the shared engine, serial output queue, scheduled
 buffers and native playback clock. `EpisodeMixerController` owns the episode's
-production processor and native-state integration.
+production processor and native-state integration. A cut may retain one
+inactive candidate for the next compatible start, never a second active
+renderer. Only the processor actor can transfer its unedited native chain;
+the old actor relinquishes it before the new owner is published.
 
 Review, Mixer, Alignment, and Recordings & Speakers share one bottom workbench
 and can be detached independently. The right inspector exposes Selection and

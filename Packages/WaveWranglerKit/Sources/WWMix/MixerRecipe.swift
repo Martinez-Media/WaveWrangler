@@ -242,6 +242,14 @@ public struct MixerRecipe: Sendable, Equatable {
         self.policy = policy
     }
 
+    public func isCutRevision(of previous: Self) -> Bool {
+        dependencies.differsOnlyByCuts(from: previous.dependencies)
+            && routes == previous.routes && audioTracks == previous.audioTracks
+            && audioSources == previous.audioSources && master == previous.master
+            && policy == previous.policy && panLaw == previous.panLaw
+            && composition?.timeline.dialogueFrames == previous.composition?.timeline.dialogueFrames
+    }
+
     public func isCurrent(in episode: Episode, sources: [MixerSourceSnapshot]) -> Bool {
         episode.id == self.episode && EpisodeProcessingInputs(episode) == dependencies
             && routes.allSatisfy { route in sources.contains(route.source) }

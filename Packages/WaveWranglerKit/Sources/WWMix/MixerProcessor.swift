@@ -51,9 +51,11 @@ public actor MixerProcessor {
     public nonisolated let latencyFrames: Int
     public nonisolated let tailFrames: Int
     public nonisolated let diagnostics = MixerProcessingDiagnostics()
-    private let speakerUnits: [[NativeAudioUnit]]
-    private let audioTrackUnits: [[NativeAudioUnit]]
-    private let masterUnits: [NativeAudioUnit]
+    private var speakerUnits: [[NativeAudioUnit]]
+    private var audioTrackUnits: [[NativeAudioUnit]]
+    private var masterUnits: [NativeAudioUnit]
+    private var exposedForEditing = false
+    private var transferred = false
     private var delays: [FrameDelay]
     private var audioTrackDelays: [[FrameDelay]]
     private var speakerMeterDelays: [FrameDelay]
@@ -175,11 +177,13 @@ public actor MixerProcessor {
     }
 
     public func editor(slot: AudioUnitSlotID) throws -> MixerUnitEditor {
-        MixerUnitEditor(try unit(slot).unit)
+        exposedForEditing = true
+        return MixerUnitEditor(try unit(slot).unit)
     }
 
     public func setParameter(slot: AudioUnitSlotID, address: UInt64, value: Float) throws {
         if let failure { throw failure }
+        exposedForEditing = true
         try unit(slot).setParameter(address: address, value: value)
     }
 
@@ -196,6 +200,7 @@ public actor MixerProcessor {
     /// Authoritative Save/Undo/close capture: no suspension between units. Background observers
     /// must still periodically capture every unit to detect opaque edits without notifications.
     public func captureDocumentStates() throws -> [AudioUnitSlot] {
+        guard !transferred else { throw MixerFailure.staleDependencies }
         let start = diagnostics.begin(.stateCapture)
         defer { diagnostics.end(.stateCapture, since: start) }
         let captured = try allUnits.map { try $0.capture() }
@@ -316,6 +321,26 @@ public actor MixerProcessor {
         playbackSegments.append((playbackInputFrames, frame))
     }
 
+    /// After the prior producer has joined, move an unedited live chain to a fresh
+    /// program clock. The old actor must never be able to touch the units again.
+    public func transferAfterCut(to next: MixerRecipe) throws -> MixerProcessor? {
+        try Task.checkCancellation()
+        guard livePlayback, failure == nil, !exposedForEditing, next.isCutRevision(of: recipe) else { return nil }
+        defer {
+            transferred = true
+            failure = MixerFailure.staleDependencies
+            speakerUnits = []
+            audioTrackUnits = []
+            masterUnits = []
+        }
+        for unit in allUnits {
+            try unit.setBypassed(unit.slot.bypassed)
+            try unit.resetForPlayback()
+        }
+        return try MixerProcessor(recipe: next, speakerUnits: speakerUnits, masterUnits: masterUnits,
+                                  audioTrackUnits: audioTrackUnits, livePlayback: true)
+    }
+
     /// A stopped transport starts a new stream; cycle passes deliberately do not reset effects.
     public func restartPlayback(controls: MixerLiveControls) throws {
         guard livePlayback else { throw MixerFailure.staleDependencies }
@@ -419,6 +444,7 @@ public actor MixerProcessor {
         let start = diagnostics.begin(.render)
         defer { diagnostics.end(.render, since: start) }
         let firstFrame = recipe.programFrames.lowerBound + emitted
+        let speechGate = recipe.production.flatMap { $0.restrictSpeech ? $0 : nil }
         var output = [[Float](), [Float]()]
         output[0].reserveCapacity(count)
         output[1].reserveCapacity(count)
@@ -435,17 +461,15 @@ public actor MixerProcessor {
                 var mono = [Float](repeating: 0, count: blockCount)
                 for frame in 0..<blockCount {
                     let position = renderFrame + Int64(offset + frame)
-                    let allowed = recipe.production.map {
-                        !$0.restrictSpeech || $0.speakerProgramFrames?.contains(position) == true
-                    } ?? true
+                    let allowed = speechGate == nil || speechGate?.speakerProgramFrames?.contains(position) == true
                     mono[frame] = (allowed ? source[offset + frame] : 0) * inputGains[index].next()
                 }
                 for unit in speakerUnits[index] { mono = try render([mono], through: unit)[0] }
                 mono = delays[index].process(mono)
                 var meter = [Float](repeating: 0, count: blockCount)
                 for frame in 0..<blockCount {
-                    let position = programPosition(at: Int64(offset + frame - parallelLatency))
-                    let speech = mono[frame] * (recipe.production?.speechGain(atProgramFrame: position) ?? 1)
+                    let speech = mono[frame] * (speechGate?.speechGain(atProgramFrame:
+                        programPosition(at: Int64(offset + frame - parallelLatency))) ?? 1)
                     let left = speech * leftGains[index].next()
                     let right = speech * rightGains[index].next()
                     sum[0][frame] += left
