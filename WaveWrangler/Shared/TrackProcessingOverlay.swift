@@ -3,7 +3,14 @@ import SwiftUI
 struct TrackProcessingOperation: Equatable {
     enum Kind: String {
         case alignmentAnalysis, adaptiveAnalysis, alignmentAcceptance, timingUpdate
-        case waveforms, audioPreparation, transcription, audioImport
+        case waveforms, productionMixPreparation, audioPreparation, transcription, audioImport
+
+        var overlayDelay: Duration {
+            switch self {
+            case .waveforms, .productionMixPreparation: .seconds(1)
+            default: .milliseconds(300)
+            }
+        }
     }
 
     let kind: Kind
@@ -63,9 +70,9 @@ private struct DeferredTrackProcessingOverlay: View {
                 if isVisible { TrackProcessingOverlay(operation: operation, cancel: cancel) }
             }
             .allowsHitTesting(isVisible)
-            .task {
-                let grace: Duration = operation.kind == .waveforms ? .seconds(1) : .milliseconds(300)
-                do { try await Task.sleep(for: grace) }
+            .task(id: operation.kind.overlayDelay) {
+                guard !isVisible else { return }
+                do { try await Task.sleep(for: operation.kind.overlayDelay) }
                 catch { return }
                 guard !Task.isCancelled else { return }
                 isVisible = true

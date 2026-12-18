@@ -9,6 +9,39 @@ import WWTimeMap
 struct ProgramTimelineTests {
     private let rate: Int64 = 48_000
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WW_EDITOR_TIMING"] == "1"))
+    func denseEditLookups() throws {
+        let f = try ProgramFixture()
+        let cuts = (0..<2_000).map { index in
+            let start = Int64(index) * 96_000 + 24_000
+            return f.cut(start, start + 4_800)
+        }
+        let timeline = try ProgramTimeline(episode: f.episode(cuts: cuts), dialogueFrames: 0..<192_000_000)
+        var expected: Int64 = 0
+        for index in 0..<20_000 {
+            let frame = Int64(index * 9_121) % 182_400_000
+            let prior = (frame + 91_200 - 24_000) / 91_200
+            let nextSeam = 24_000 + prior * 91_200
+            expected += frame * 2 + prior * 4_800 + (nextSeam < min(frame + 48_000, 182_400_000) ? 2 : 1)
+            if frame + 48_000 > 182_400_000 { expected += 1 }
+        }
+        for _ in 0..<6 {
+            var checksum: Int64 = 0
+            let start = ContinuousClock.now
+            for index in 0..<20_000 {
+                let frame = Int64(index * 9_121) % 182_400_000
+                let original = timeline.cuts.alignedFrame(forEditedFrame: frame)
+                checksum += timeline.cuts.editedFrame(forAlignedFrame: original)
+                if case .dialogue(let inverse) = try timeline.inverse(atProgramFrame: frame) {
+                    checksum += inverse
+                }
+                checksum += Int64(try timeline.segments(in: frame..<(frame + 48_000)).count)
+            }
+            print("EDITOR_TIMING dense-lookups elapsed=\(start.duration(to: .now)) checksum=\(checksum)")
+            #expect(checksum == expected)
+        }
+    }
+
     @Test func originSameClipEditsAfterDialogueAdmissionRemainCutIndependent() throws {
         let f = try ProgramFixture()
         let clip = f.clip(.programOrigin(frame: 10 * rate), duration: 10 * rate)

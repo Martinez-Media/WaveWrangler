@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "date": "2026-11-14",
-  "basedOn": "958c51c81b150b6716b341a2e0949b8bed867776",
-  "reason": "Current estimator maintenance trees include synchronous interruption checkpoints and unchanged-result regression coverage. Historical freeze bytes, hashes, seeds, gates and pinnedTrees remain unchanged. This is not new DSP qualification; historical holdouts still refuse changed historical trees.",
+  "date": "2026-12-18",
+  "basedOn": "c956aef5b9290ef0fe7f80a13f018eccb69acd7b",
+  "reason": "Renderer maintenance includes exact identity copies, repeating-phase evaluation and bitwise regression coverage. Historical freeze bytes, hashes, seeds, gates and pinnedTrees remain unchanged. This is not new DSP qualification; historical holdouts still refuse changed historical trees.",
   "records": {
     "m2-freeze-estimator-2": {
       "historicalRecord": "test-support/qualification/m2/fixtures/m2-freeze-estimator-2.json",
@@ -24,8 +24,8 @@
       "historicalRecord": "test-support/qualification/m2/fixtures/m2-freeze-render.json",
       "historicalRecordSHA256": "7b9cb3fb28177b2d5cf085395b48fc331f21b7297916d17c7d964cf9e684762c",
       "currentTrees": {
-        "Sources/WWRender": "fb35e6d48cc86710099cec8394b4cc23fc3b381c",
-        "Tests/WWRenderTests": "55ee01a4eb6e182f59c4b3829929ed718c8a9d65"
+        "Sources/WWRender": "dc277d080dee13fc8ef2a875da141e29dd2413e2",
+        "Tests/WWRenderTests": "f814c1a267b395fecc9e7d7b51c1e1681a372826"
       }
     },
     "m2-freeze-timemap": {

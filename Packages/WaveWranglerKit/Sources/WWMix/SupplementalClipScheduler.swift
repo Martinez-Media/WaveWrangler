@@ -108,14 +108,13 @@ public struct SupplementalClipScheduler: Sendable {
 
     fileprivate func readPrepared(_ frames: Range<Int64>) async throws -> [AudioTrackID: [[Float]]] {
         try requireFrames(frames)
-        var tracks = Dictionary(uniqueKeysWithValues: recipe.audioTracks.map {
-            ($0.track, Array(repeating: [Float](repeating: 0, count: frames.count), count: 2))
-        })
+        var tracks = Dictionary(uniqueKeysWithValues: recipe.audioTracks.map { ($0.track, TrackSum(count: frames.count)) })
         for occurrence in recipe.composition?.clips ?? [] {
             let first = max(frames.lowerBound, occurrence.programFrames.lowerBound)
             let end = min(frames.upperBound, occurrence.programFrames.upperBound)
             guard first < end else { continue }
-            guard let source = sources[occurrence.clip.source], tracks[occurrence.clip.track] != nil else {
+            guard let source = sources[occurrence.clip.source],
+                  var track = tracks.removeValue(forKey: occurrence.clip.track) else {
                 throw MixerFailure.staleDependencies
             }
             let envelope = try AudioEnvelopeEvaluator(envelope: occurrence.clip.envelope,
@@ -159,23 +158,46 @@ public struct SupplementalClipScheduler: Sendable {
                     }
                 }
 
-                let mono = samples.count == 1
-                let monoGain = recipe.panLaw.gains(pan: 0).left
-                for index in 0..<Int(upper - next) {
-                    let gain = Float(try envelope.amplitude(atLocalFrame: local + Int64(index)))
-                    let offset = Int(next - frames.lowerBound) + index
-                    tracks[occurrence.clip.track]?[0][offset] += samples[0][index] * gain * (mono ? monoGain : 1)
-                    tracks[occurrence.clip.track]?[1][offset] += samples[mono ? 0 : 1][index] * gain * (mono ? monoGain : 1)
-                }
+                try track.add(samples, at: Int(next - frames.lowerBound),
+                    envelope: envelope, local: local, monoGain: recipe.panLaw.gains(pan: 0).left)
                 next = upper
             }
             try await source.admission.validateCurrentAccess()
+            tracks[occurrence.clip.track] = track
         }
         try Task.checkCancellation()
-        guard tracks.values.allSatisfy({ $0.allSatisfy({ $0.allSatisfy(\.isFinite) }) }) else {
+        guard tracks.values.allSatisfy({ $0.left.allSatisfy(\.isFinite) && $0.right.allSatisfy(\.isFinite) }) else {
             throw MixerFailure.nonfinitePCM
         }
-        return tracks
+        return tracks.mapValues { [$0.left, $0.right] }
+    }
+
+    private struct TrackSum {
+        var left: [Float]
+        var right: [Float]
+
+        init(count: Int) {
+            left = .init(repeating: 0, count: count)
+            right = left
+        }
+
+        mutating func add(_ samples: [[Float]], at offset: Int, envelope: AudioEnvelopeEvaluator,
+                          local: Int64, monoGain: Float) throws {
+            let l = samples[0], r = samples[samples.count - 1]
+            let pan = samples.count == 1 ? monoGain : 1
+            if envelope.envelope.points.isEmpty {
+                for index in l.indices {
+                    left[offset + index] += l[index] * pan
+                    right[offset + index] += r[index] * pan
+                }
+            } else {
+                for index in l.indices {
+                    let gain = Float(try envelope.amplitude(atLocalFrame: local + Int64(index)))
+                    left[offset + index] += l[index] * gain * pan
+                    right[offset + index] += r[index] * gain * pan
+                }
+            }
+        }
     }
 }
 

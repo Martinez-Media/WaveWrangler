@@ -45,33 +45,40 @@ public enum NominalPCMRenderer {
         func position(_ frame: Int64) -> Int64 { support.lowerBound * 48_000 + frame * rate }
         let need = try sourceFrames(sampleRate: sampleRate, support: support, outputFrames: outputFrames)
         try Task.checkCancellation()
-        let identity = sampleRate == 48_000
-        let scale = min(1, 48_000 / Double(sampleRate))
-        let kernel = KaiserSincKernel.m2Candidate
-        let halfTaps = identity ? 0 : Int(ceil(Double(kernel.halfWidth) / scale))
         let samples = try await provideSamples(need, channels)
         try Task.checkCancellation()
         guard samples.count == channels.count, samples.allSatisfy({ $0.count == need.count }) else {
             throw NominalPCMFailure.incompletePCM
         }
         guard samples.allSatisfy({ $0.allSatisfy(\.isFinite) }) else { throw NominalPCMFailure.nonfinitePCM }
-        if identity { return samples }
+        if sampleRate == 48_000 { return samples }
+        let scale = min(1, 48_000 / Double(sampleRate))
+        let kernel = KaiserSincKernel.m2Candidate
+        let halfTaps = Int(ceil(Double(kernel.halfWidth) / scale))
         var result = Array(repeating: [Float](repeating: 0, count: outputFrames.count), count: channels.count)
         var weights = [Double](repeating: 0, count: 2 * halfTaps)
-        for (index, frame) in outputFrames.enumerated() {
-            if index % 512 == 0 { try Task.checkCancellation() }
-            let numerator = position(frame), whole = numerator / 48_000, remainder = numerator % 48_000
+        // Equal exact remainders have identical weights. Visit one phase at a time so
+        // even unusual rates need only one tap vector, not a table of all phases.
+        var divisor = rate, other: Int64 = 48_000
+        while other != 0 { (divisor, other) = (other, divisor % other) }
+        let period = Int(48_000 / divisor)
+        let step = Int(rate / divisor)
+        for phase in 0..<min(period, outputFrames.count) {
+            let numerator = position(outputFrames.lowerBound + Int64(phase))
+            let remainder = numerator % 48_000
             kernel.weights(fraction: Double(remainder) / 48_000, scale: scale,
                            halfTaps: halfTaps, into: &weights)
-            let tapStart = whole - Int64(halfTaps) + 1
-            let lo = Int(max(0, need.lowerBound - tapStart))
-            let hi = Int(min(Int64(weights.count), need.upperBound - tapStart))
-            for channel in samples.indices {
-                var sum = 0.0
-                for tap in lo..<hi {
-                    sum += weights[tap] * Double(samples[channel][Int(tapStart + Int64(tap) - need.lowerBound)])
+            var base = Int(numerator / 48_000 - need.lowerBound) - halfTaps + 1
+            for start in stride(from: phase, to: outputFrames.count, by: period * 512) {
+                try Task.checkCancellation()
+                let end = min(outputFrames.count, start + period * 512)
+                for channel in samples.indices {
+                    KaiserSincKernel.renderPhase(input: samples[channel], support: 0..<need.count,
+                        firstTap: base, advance: step,
+                        weights: weights, tapCount: weights.count, output: &result[channel],
+                        slots: start..<end, period: period)
                 }
-                result[channel][index] = Float(sum)
+                base += step * 512
             }
         }
         guard result.allSatisfy({ $0.allSatisfy(\.isFinite) }) else { throw NominalPCMFailure.nonfinitePCM }

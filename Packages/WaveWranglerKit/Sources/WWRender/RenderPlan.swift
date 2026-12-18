@@ -86,6 +86,8 @@ struct PlannedSourceRun: Sendable {
     let positionNumerator: Int128
     let stepNumerator: Int128
     let denominator: Int128
+    /// Reduced step, independent of the starting phase's denominator.
+    let step: ExactRational
     /// Taps on each side of the source position.
     let halfTaps: Int
     /// min(1, output/input frame rate): the kernel's time scale in source samples.
@@ -103,7 +105,7 @@ struct PlannedOccurrence: Sendable {
     let runs: [PlannedSourceRun]
 
     /// The widest one-sided tap count of any run of the occurrence.
-    var tapReach: Int { runs.map(\.halfTaps).max() ?? 0 }
+    let tapReach: Int
 }
 
 struct RenderPlan: Sendable {
@@ -164,7 +166,9 @@ extension RenderPlan {
                 decodedChannels: decoded,
                 runs: runs
             ))
-            planned.append(PlannedOccurrence(occurrence: occurrenceID, source: placement.occurrence.source, decodedChannels: decoded, routes: routes, runs: sourceRuns))
+            planned.append(PlannedOccurrence(occurrence: occurrenceID, source: placement.occurrence.source,
+                decodedChannels: decoded, routes: routes, runs: sourceRuns,
+                tapReach: sourceRuns.lazy.map(\.halfTaps).max() ?? 0))
         }
         let manifest = RenderManifest(
             rendererVersion: RenderVersions.renderer,
@@ -277,6 +281,7 @@ private struct OccurrencePlanner {
                     positionNumerator: positionNumerator,
                     stepNumerator: stepNumerator,
                     denominator: denominator,
+                    step: step,
                     halfTaps: halfTaps,
                     kernelScale: kernelScale,
                     isIdentity: step == .one && x0.isInteger

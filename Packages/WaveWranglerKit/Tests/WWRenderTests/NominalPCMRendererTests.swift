@@ -34,6 +34,29 @@ struct NominalPCMRendererTests {
         #expect(output[1] == right)
     }
 
+    @Test(arguments: [8_000, 44_100, 47_999, 96_000, 192_000])
+    func stridedPhasesMatchIndependentSeeksAtBothTrimEdges(rate: Int) async throws {
+        let support: Range<Int64> = 37..<(37 + Int64(rate) / 12)
+        let count = (Int64(support.count) * 48_000 + Int64(rate) - 1) / Int64(rate)
+        func read(_ range: Range<Int64>) async throws -> [[Float]] {
+            try await NominalPCMRenderer.render(sampleRate: rate, support: support, outputFrames: range,
+                                                channels: [1, 0]) { frames, channels in
+                channels.map { channel in
+                    frames.map { frame in Float((frame * Int64(17 + channel)) % 101 - 50) / 64 }
+                }
+            }
+        }
+        let whole = try await read(0..<count)
+        for frame in [0, 1, 159, 160, 511, 512, 1_997, count - 2, count - 1] {
+            let seek = try await read(frame..<(frame + 1))
+            for channel in whole.indices {
+                let expected = seek[channel][0].bitPattern
+                let actual = whole[channel][Int(frame)].bitPattern
+                #expect(expected == actual)
+            }
+        }
+    }
+
     @Test func invalidShapesNonfiniteMediaAndOutOfSupportOwnershipRefuse() async throws {
         await #expect(throws: NominalPCMFailure.incompletePCM) {
             try await NominalPCMRenderer.render(sampleRate: 44_100, support: 0..<441, outputFrames: 0..<2,

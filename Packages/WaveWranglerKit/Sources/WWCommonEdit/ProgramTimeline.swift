@@ -143,9 +143,9 @@ public struct ProgramTimeline: Sendable, Equatable {
     public func dialoguePosition(atAlignedFrame frame: Int64) throws(ProgramTimelineError) -> ProgramDialoguePosition {
         try Self.checkFrame(frame)
         guard dialogueFrames?.contains(frame) == true else { return .outsideCoverage }
-        let base = cuts.editedFrame(forAlignedFrame: frame)
-        let program = try Self.insertedPosition(base, insertions: insertions)
-        if let removal = cuts.removals.first(where: { $0.contains(frame) }) {
+        let edit = cuts.edit(atAlignedFrame: frame)
+        let program = try Self.insertedPosition(edit.frame, insertions: insertions)
+        if let removal = edit.removal {
             return .removed(interval: removal, seam: program)
         }
         return .mapped(frame: program)
@@ -153,10 +153,14 @@ public struct ProgramTimeline: Sendable, Equatable {
 
     public func inverse(atProgramFrame frame: Int64) throws(ProgramTimelineError) -> ProgramInversePosition {
         try Self.checkFrame(frame)
-        if let region = insertions.first(where: { $0.programFrames.contains(frame) }) {
+        let insertion = insertions.firstOrderedIndex { $0.programFrames.upperBound > frame }
+        if insertion < insertions.count, insertions[insertion].programFrames.lowerBound <= frame {
+            let region = insertions[insertion]
             return .insertion(region: region.region.id, offsetFrames: frame - region.programFrames.lowerBound)
         }
-        if let span = dialogueSpans.first(where: { $0.programFrames.contains(frame) }) {
+        let dialogue = dialogueSpans.firstOrderedIndex { $0.programFrames.upperBound > frame }
+        if dialogue < dialogueSpans.count, dialogueSpans[dialogue].programFrames.lowerBound <= frame {
+            let span = dialogueSpans[dialogue]
             return .dialogue(frame: span.originalFrames.lowerBound + (frame - span.programFrames.lowerBound))
         }
         return .outsideCoverage
@@ -253,50 +257,45 @@ public struct ProgramTimeline: Sendable, Equatable {
     public func segments(in frames: Range<Int64>) throws(ProgramTimelineError) -> [ProgramTimelineSegment] {
         try Self.checkFrame(frames.lowerBound)
         try Self.checkFrame(frames.upperBound)
-        var pieces: [(range: Range<Int64>, segment: ProgramTimelineSegment)] = []
-        for span in dialogueSpans {
-            let lo = max(frames.lowerBound, span.programFrames.lowerBound)
-            let hi = min(frames.upperBound, span.programFrames.upperBound)
-            if lo < hi {
-                let original = span.originalFrames.lowerBound + (lo - span.programFrames.lowerBound)
-                let bounded = ProgramDialogueSpan(
-                    originalFrames: original..<(original + hi - lo), programFrames: lo..<hi)
-                pieces.append((lo..<hi, .dialogue(bounded)))
-            }
-        }
-        for insertion in insertions {
-            let lo = max(frames.lowerBound, insertion.programFrames.lowerBound)
-            let hi = min(frames.upperBound, insertion.programFrames.upperBound)
-            if lo < hi {
-                pieces.append(
-                    (
-                        lo..<hi,
-                        .insertion(
-                            region: insertion.region.id,
-                            offsetFrames: lo - insertion.programFrames.lowerBound, programFrames: lo..<hi)
-                    ))
-            }
-        }
-        pieces.sort { $0.range.lowerBound < $1.range.lowerBound }
+        // Both lists are ordered and disjoint. Merge only the requested window.
+        var dialogue = dialogueSpans.firstOrderedIndex { $0.programFrames.upperBound > frames.lowerBound }
+        var insertion = insertions.firstOrderedIndex { $0.programFrames.upperBound > frames.lowerBound }
         var result: [ProgramTimelineSegment] = []
         var cursor = frames.lowerBound
-        for piece in pieces {
-            if cursor < piece.range.lowerBound {
-                result.append(.outsideDialogueCoverage(cursor..<piece.range.lowerBound))
+        while cursor < frames.upperBound {
+            let nextDialogue = dialogue < dialogueSpans.count
+                ? dialogueSpans[dialogue].programFrames.lowerBound : frames.upperBound
+            let nextInsertion = insertion < insertions.count
+                ? insertions[insertion].programFrames.lowerBound : frames.upperBound
+            let next = min(nextDialogue, nextInsertion, frames.upperBound)
+            if cursor < next {
+                result.append(.outsideDialogueCoverage(cursor..<next))
+                cursor = next
+            } else if nextDialogue < nextInsertion {
+                let span = dialogueSpans[dialogue]
+                let end = min(frames.upperBound, span.programFrames.upperBound)
+                let original = span.originalFrames.lowerBound + (cursor - span.programFrames.lowerBound)
+                result.append(.dialogue(.init(originalFrames: original..<(original + end - cursor),
+                                              programFrames: cursor..<end)))
+                cursor = end
+                dialogue += 1
+            } else {
+                let region = insertions[insertion]
+                let end = min(frames.upperBound, region.programFrames.upperBound)
+                result.append(.insertion(region: region.region.id, offsetFrames: cursor - region.programFrames.lowerBound,
+                                         programFrames: cursor..<end))
+                cursor = end
+                insertion += 1
             }
-            result.append(piece.segment)
-            cursor = piece.range.upperBound
         }
-        if cursor < frames.upperBound { result.append(.outsideDialogueCoverage(cursor..<frames.upperBound)) }
         return result
     }
 
     private func baseFrame(atProgramPosition frame: Int64) throws(ProgramTimelineError) -> Int64 {
-        var inserted: Int64 = 0
-        for region in insertions where region.programFrames.upperBound <= frame {
-            inserted = try Self.add(inserted, region.region.durationFrames)
-        }
-        return try Self.add(frame, -inserted)
+        let index = insertions.firstOrderedIndex { $0.programFrames.upperBound > frame }
+        guard index > 0 else { return frame }
+        let last = insertions[index - 1]
+        return try Self.add(frame, last.baseFrame - last.programFrames.upperBound)
     }
 
     private func resolvedFrame(for anchor: AudioPlacementAnchor) throws(ProgramTimelineError) -> Int64 {
@@ -322,12 +321,12 @@ public struct ProgramTimeline: Sendable, Equatable {
             guard let binding, anchor.alignmentRevision == binding.alignmentRevision,
                 anchor.mapIdentity == binding.mapIdentity
             else { return .reviewRequired(anchor) }
-            let frame = cuts.editedFrame(forAlignedFrame: anchor.frame)
-            try checkFrame(frame)
-            if let removal = cuts.removals.first(where: { $0.contains(anchor.frame) }) {
-                return .clampedToCutSeam(frame: frame, removed: removal)
+            let edit = cuts.edit(atAlignedFrame: anchor.frame)
+            try checkFrame(edit.frame)
+            if let removal = edit.removal {
+                return .clampedToCutSeam(frame: edit.frame, removed: removal)
             }
-            return .placed(frame: frame)
+            return .placed(frame: edit.frame)
         case .insertion(let id, _): throw .nestedInsertion(id)
         }
     }
@@ -335,12 +334,7 @@ public struct ProgramTimeline: Sendable, Equatable {
     private static func insertedPosition(_ frame: Int64, insertions: [ProgramInsertion])
         throws(ProgramTimelineError) -> Int64
     {
-        var lo = 0
-        var hi = insertions.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if insertions[mid].baseFrame <= frame { lo = mid + 1 } else { hi = mid }
-        }
+        let lo = insertions.firstOrderedIndex { $0.baseFrame > frame }
         guard lo > 0 else { return frame }
         let last = insertions[lo - 1]
         return try add(frame, last.programFrames.upperBound - last.baseFrame)

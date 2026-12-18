@@ -134,8 +134,8 @@ private struct RenderEngine {
         self.kernel = kernel
         self.chunkFrames = chunkFrames
         self.channelCount = channelCount
-        windows = plan.occurrences.map { SampleWindow(channels: Array(repeating: [], count: $0.decodedChannels.count)) }
-        let maxHalfTaps = plan.occurrences.flatMap(\.runs).map(\.halfTaps).max() ?? 0
+        windows = Array(repeating: SampleWindow(channels: []), count: plan.occurrences.count)
+        let maxHalfTaps = plan.occurrences.lazy.map(\.tapReach).max() ?? 0
         weights = [Double](repeating: 0, count: 2 * maxHalfTaps)
     }
 
@@ -150,16 +150,16 @@ private struct RenderEngine {
             var output = [Float](repeating: 0, count: channelCount * frames)
             for index in plan.occurrences.indices {
                 let occurrence = plan.occurrences[index]
-                let runs = occurrence.runs.filter { $0.outputEnd > chunkStart && $0.outputStart < chunkEnd }
-                guard !runs.isEmpty else { continue }
+                let runs = occurrence.runs
+                var groupStart = runs.firstOrderedIndex { $0.outputEnd > chunkStart }
                 // One occurrence-wide tap reach keeps the needed source range monotone across segment and span
                 // boundaries, so the window only ever moves forward. Needs are computed per span, so frames
                 // outside every span (gaps between spans) are never requested.
                 let reach = Int64(occurrence.tapReach)
-                var groupStart = 0
-                while groupStart < runs.count {
+                while groupStart < runs.count, runs[groupStart].outputStart < chunkEnd {
                     var groupEnd = groupStart + 1
-                    while groupEnd < runs.count, runs[groupEnd].spanStart == runs[groupStart].spanStart { groupEnd += 1 }
+                    while groupEnd < runs.count, runs[groupEnd].outputStart < chunkEnd,
+                          runs[groupEnd].spanStart == runs[groupStart].spanStart { groupEnd += 1 }
                     var needLo = Int64.max
                     var needHi = Int64.min
                     for run in runs[groupStart ..< groupEnd] {
@@ -197,7 +197,7 @@ private struct RenderEngine {
         var window = windows[index]
         if window.count == 0 || needed.lowerBound >= window.end {
             window.start = needed.lowerBound
-            for c in window.channels.indices { window.channels[c].removeAll(keepingCapacity: true) }
+            window.channels = []
         } else {
             // Positions only move forward, so a request can never need frames already discarded.
             guard needed.lowerBound >= window.start else { throw .mapInverseMismatch(occurrence.occurrence, outputFrame: needed.lowerBound) }
@@ -224,7 +224,11 @@ private struct RenderEngine {
             for channel in samples {
                 guard channel.allSatisfy(\.isFinite) else { throw .nonFiniteInput(occurrence.occurrence) }
             }
-            for c in window.channels.indices { window.channels[c].append(contentsOf: samples[c]) }
+            if window.count == 0 {
+                window.channels = samples
+            } else {
+                for c in window.channels.indices { window.channels[c].append(contentsOf: samples[c]) }
+            }
             report.providerRequests += 1
             report.providerFrames += Int64(count)
         }
@@ -236,46 +240,48 @@ private struct RenderEngine {
         let windowStart = window.start
         let windowEnd = window.end
         if run.isIdentity {
-            for k in frames {
-                let m = run.floorPosition(k)
-                let slot = Int(k - chunkStart)
-                for route in occurrence.routes {
-                    output[route.output * chunkFrames + slot] = window.channels[route.input][Int(m - windowStart)]
-                }
+            // The plan proves an integral first position and unit stride for the entire run.
+            let first = Int(run.floorPosition(frames.lowerBound) - windowStart)
+            let slot = Int(frames.lowerBound - chunkStart)
+            for route in occurrence.routes {
+                let start = route.output * chunkFrames + slot
+                output.replaceSubrange(start..<(start + frames.count),
+                    with: window.channels[route.input][first..<(first + frames.count)])
             }
             return
         }
         guard let kernel else { throw .invalidRecipe("An interpolated run requires its planned kernel.") }
         let halfTaps = run.halfTaps
-        var lastRemainder: Int128 = -1
-        for k in frames {
+        // Within this run, advancing one reduced period moves by an integral
+        // number of source frames. Never round a phase or share it across runs.
+        let period = Int(min(run.step.denominator, Int128(frames.count)))
+        let advance = period < frames.count ? Int(run.step.numerator) : 0
+        let support = Int(max(run.spanStart, windowStart) - windowStart)..<Int(min(run.spanEnd, windowEnd) - windowStart)
+        for k in frames.lowerBound..<(frames.lowerBound + Int64(period)) {
             let j = Int128(k - run.outputStart)
             let numerator = run.positionNumerator + j * run.stepNumerator
             let i = numerator / run.denominator
             let remainder = numerator - i * run.denominator
-            if remainder != lastRemainder {
-                // One phase per output frame per occurrence, shared by every channel (common rounding).
-                kernel.weights(fraction: Double(remainder) / Double(run.denominator), scale: run.kernelScale, halfTaps: halfTaps, into: &weights)
-                lastRemainder = remainder
-            }
-            let firstTap = Int64(i) - Int64(halfTaps) + 1
-            // Taps outside the span (and so outside the window) read explicit zero.
-            let tapLo = Int(Swift.max(0, Swift.max(run.spanStart, windowStart) - firstTap))
-            let tapHi = Int(Swift.min(Int64(2 * halfTaps), Swift.min(run.spanEnd, windowEnd) - firstTap))
-            let slot = Int(k - chunkStart)
-            let base = Int(firstTap - windowStart)
-            weights.withUnsafeBufferPointer { w in
+            kernel.weights(fraction: Double(remainder) / Double(run.denominator), scale: run.kernelScale,
+                halfTaps: halfTaps, into: &weights)
+            let base = Int(Int64(i) - windowStart) - halfTaps + 1
+            // Drift often has no repeated phase within a chunk. Compute the
+            // clipped support once for all its channels, not per route.
+            if advance == 0 {
+                let taps = max(0, support.lowerBound - base)..<min(2 * halfTaps, support.upperBound - base)
+                let slot = Int(k - chunkStart)
                 for route in occurrence.routes {
-                    var acc = 0.0
-                    window.channels[route.input].withUnsafeBufferPointer { x in
-                        var t = tapLo
-                        while t < tapHi {
-                            acc += w[t] * Double(x[base + t])
-                            t += 1
-                        }
-                    }
-                    output[route.output * chunkFrames + slot] = Float(acc)
+                    output[route.output * chunkFrames + slot] = KaiserSincKernel.sample(
+                        window.channels[route.input], base: base, weights: weights, taps: taps)
                 }
+                continue
+            }
+            for route in occurrence.routes {
+                let start = route.output * chunkFrames
+                KaiserSincKernel.renderPhase(input: window.channels[route.input], support: support,
+                    firstTap: base, advance: advance, weights: weights, tapCount: 2 * halfTaps,
+                    output: &output, slots: (start + Int(k - chunkStart))..<(start + Int(frames.upperBound - chunkStart)),
+                    period: period)
             }
         }
     }

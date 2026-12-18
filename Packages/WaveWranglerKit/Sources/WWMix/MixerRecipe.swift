@@ -292,9 +292,28 @@ public struct MixerMeter: Sendable, Equatable {
     public var clipped: Bool { peak > 1 }
 
     public init(_ samples: [Float]) {
-        peak = samples.reduce(0) { max($0, abs($1)) }
-        rms = samples.isEmpty ? 0 : Float(sqrt(samples.reduce(0.0) { $0 + Double($1) * Double($1) }
-            / Double(samples.count)))
+        var accumulator = Accumulator()
+        accumulator.append(samples[...])
+        self.init(accumulator)
+    }
+
+    struct Accumulator {
+        var peak: Float = 0
+        var squares = 0.0
+        var count = 0
+
+        mutating func append(_ samples: ArraySlice<Float>) {
+            for value in samples {
+                peak = max(peak, abs(value))
+                squares += Double(value) * Double(value)
+            }
+            count += samples.count
+        }
+    }
+
+    init(_ accumulator: Accumulator) {
+        peak = accumulator.peak
+        rms = accumulator.count == 0 ? 0 : Float(sqrt(accumulator.squares / Double(accumulator.count)))
     }
 }
 

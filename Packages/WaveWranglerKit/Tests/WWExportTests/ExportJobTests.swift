@@ -8,6 +8,42 @@ import WWMix
 
 @Suite("Verified production export jobs", .serialized)
 struct ExportJobTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WW_EDITOR_TIMING"] == "1"), arguments: [false, true])
+    func generatedDeliveryTiming(mixing: Bool) async throws {
+        let tone = (0..<240_000).map { Float(0.1 * sin(Double($0) * 0.13)) }
+        let tracks = (0..<8).map { AudioTrack(name: "Music \($0)") }
+        let episode = Episode(title: "Generated", audioArrangement: .init(tracks: tracks))
+        let recipe = try MixerRecipe(episode: episode, sources: [], programFrames: 0..<240_000)
+        let input = MixerPCMWindow(frames: recipe.programFrames, channels: [:],
+            audioTracks: Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, [tone, tone]) }))
+        for _ in 0..<6 {
+            let root = try directory()
+            defer {
+                do { try FileManager.default.removeItem(at: root) } catch { Issue.record(error) }
+            }
+            let delivery = try ExportDelivery(filename: "out.wav",
+                settings: ExportSettings(codec: .wave(.float32), sampleRate: 48_000, channels: 2),
+                normalization: .podcast)
+            let request = try request(root, frames: recipe.programFrames, deliveries: [delivery])
+            let start = ContinuousClock.now
+            let result = try await ExportJob(temporaryDirectory: root).run(request,
+                isCurrent: { true }, render: { sink in
+                    if mixing {
+                        try await MixerOfflineRenderer.render(recipe: recipe, isCurrent: { true },
+                            input: { _ in input }, sink: { try await sink($0.firstFrame, $0.channels) })
+                    } else {
+                        try await sink(0, [tone, tone])
+                    }
+                })
+            let elapsed = start.duration(to: .now)
+            try #require(result.succeeded)
+            let stereo = try decode(root.appendingPathComponent("out.wav"))
+            #expect(stereo.count == 2 && stereo.allSatisfy { $0.count == tone.count })
+            let checksum = stereo.flatMap { $0 }.reduce(UInt64(0)) { ($0 &* 31) &+ UInt64($1.bitPattern) }
+            print("EDITOR_TIMING normalized-wav-\(mixing ? "mix" : "delivery") elapsed=\(elapsed) checksum=\(checksum)")
+        }
+    }
+
     @Test func renderAndEncodeStayLocalUntilEveryDeliveryIsVerified() async throws {
         let destination = try directory(), temporary = try directory()
         defer {

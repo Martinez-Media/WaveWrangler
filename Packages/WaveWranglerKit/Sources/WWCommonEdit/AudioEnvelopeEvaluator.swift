@@ -23,6 +23,7 @@ public struct AudioEnvelopeEvaluator: Sendable, Equatable {
     public let envelope: AudioClipEnvelope
     public let durationFrames: Int64
     private let coordinates: [AudioEnvelopeCoordinate]
+    private let integerOffset: Int64?
 
     public init(envelope: AudioClipEnvelope, durationFrames: Int64) throws(AudioEnvelopeError) {
         guard durationFrames > 0, durationFrames <= AudioArrangement.frameLimit else {
@@ -36,11 +37,27 @@ public struct AudioEnvelopeEvaluator: Sendable, Equatable {
         self.coordinates = coordinates
         self.envelope = envelope
         self.durationFrames = durationFrames
+        let offset = envelope.window?.offset ?? .zero
+        integerOffset = offset.denominator == 1 && coordinates.allSatisfy { $0.denominator == 1 }
+            ? offset.numerator : nil
     }
 
     /// The closed endpoint is for boundary/curve evaluation, never an extra audio sample.
     public func amplitude(atLocalFrame frame: Int64) throws(AudioEnvelopeError) -> Double {
         guard frame >= 0, frame <= durationFrames else { throw .outsideClip(frame) }
+        let points = envelope.points
+        if points.isEmpty { return 1 }
+        if let integerOffset {
+            let position = frame + integerOffset
+            let upper = points.firstOrderedIndex { $0.frame >= position }
+            if upper == points.count { return points[upper - 1].amplitude }
+            let b = points[upper]
+            if upper == 0 || b.frame == position { return b.amplitude }
+            let a = points[upper - 1]
+            // Both differences fit exactly in Double, before or after rational reduction.
+            let fraction = Double(position - a.frame) / Double(b.frame - a.frame)
+            return a.amplitude + (b.amplitude - a.amplitude) * fraction
+        }
         let local: AudioEnvelopeCoordinate
         do { local = try AudioEnvelopeCoordinate(numerator: frame) } catch { throw .coordinate(error) }
         return try amplitude(atLocalCoordinate: local)
@@ -57,12 +74,7 @@ public struct AudioEnvelopeEvaluator: Sendable, Equatable {
         guard let first = coordinates.first, let last = coordinates.last else { return 1 }
         if position <= first { return points[0].amplitude }
         if position >= last { return points[points.count - 1].amplitude }
-        var lo = 1
-        var hi = coordinates.count - 1
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if coordinates[mid] < position { lo = mid + 1 } else { hi = mid }
-        }
+        let lo = coordinates.firstOrderedIndex { $0 >= position }
         if position == coordinates[lo] { return points[lo].amplitude }
         let a = coordinates[lo - 1]
         let b = coordinates[lo]

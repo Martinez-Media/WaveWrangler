@@ -123,6 +123,30 @@ private struct SupplementalFixture {
 
 @Suite("Supplemental clip production", .serialized)
 struct SupplementalClipTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WW_EDITOR_TIMING"] == "1"))
+    func generatedStereoFadeTiming() async throws {
+        for rate in [48_000, 44_100, 192_000] {
+            let f = try await SupplementalFixture(rate: rate, frames: rate)
+            defer {
+                do { try f.remove() } catch { Issue.record(error) }
+            }
+            var clip = f.clip()
+            clip.envelope = .init(points: [.init(frame: 0, amplitude: 1), .init(frame: 48_000, amplitude: 0)])
+            let scheduler = try await f.scheduler(f.episode(clips: [clip]))
+            try await scheduler.withConsumer { consumer in
+                for _ in 0..<6 {
+                    let start = ContinuousClock.now
+                    let tracks = try await consumer.read(0..<48_000)
+                    let elapsed = start.duration(to: .now)
+                    let stereo = try #require(tracks[f.track.id])
+                    #expect(stereo.count == 2 && stereo.allSatisfy { $0.count == 48_000 })
+                    let checksum = stereo.flatMap { $0 }.reduce(UInt64(0)) { ($0 &* 31) &+ UInt64($1.bitPattern) }
+                    print("EDITOR_TIMING stereo-fade-\(rate) elapsed=\(elapsed) checksum=\(checksum)")
+                }
+            }
+        }
+    }
+
     @Test(arguments: [44_100, 48_000, 192_000], [false, true])
     func producerWindowsBatchNativeReadsWithoutChangingFadeOrSeekSamples(_ rate: Int, compressed: Bool) async throws {
         let f = try await SupplementalFixture(rate: rate, frames: rate * 2,

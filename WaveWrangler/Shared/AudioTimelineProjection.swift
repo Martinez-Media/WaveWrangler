@@ -11,6 +11,8 @@ struct AudioTimelineProjection: Sendable, Equatable {
     private let canonicalCuts: ManualCutTimeline
     private let dialogue: [ProgramDialogueSpan]
     private let insertions: [ProgramInsertion]
+    private let insertionBoundaries: [Double]
+    private let insertedSeconds: [Double]
     private let usesProgram: Bool
     private let cutGeometry: CutGeometry
     private let canonicalCutGeometry: CutGeometry
@@ -75,17 +77,26 @@ struct AudioTimelineProjection: Sendable, Equatable {
         canonicalCuts = program?.cuts ?? cuts
         dialogue = program?.dialogueSpans ?? []
         insertions = program?.insertions ?? []
+        insertionBoundaries = insertions.map { Double($0.baseFrame) / 48_000 }
+        var inserted = 0.0
+        insertedSeconds = insertions.map {
+            inserted += Double($0.region.durationFrames) / 48_000
+            return inserted
+        }
         usesProgram = program != nil
         cutGeometry = CutGeometry(cuts)
-        canonicalCutGeometry = CutGeometry(program?.cuts ?? cuts)
+        canonicalCutGeometry = canonicalCuts == cuts ? cutGeometry : CutGeometry(canonicalCuts)
         dialogueBoundaries = (program?.dialogueSpans ?? []).flatMap {
             [Double($0.originalFrames.lowerBound) / 48_000, Double($0.originalFrames.upperBound) / 48_000]
         }.sorted()
         var restored: [Range<Int64>] = []
         if let program, expanded != nil {
+            var first = 0
             for removal in program.cuts.removals {
                 var cursor = removal.lowerBound
-                for keptCut in cuts.removals where keptCut.upperBound > cursor && keptCut.lowerBound < removal.upperBound {
+                while first < cuts.removals.count, cuts.removals[first].upperBound <= cursor { first += 1 }
+                for keptCut in cuts.removals[first...] {
+                    if keptCut.lowerBound >= removal.upperBound { break }
                     if cursor < keptCut.lowerBound { restored.append(cursor..<min(keptCut.lowerBound, removal.upperBound)) }
                     cursor = max(cursor, keptCut.upperBound)
                 }
@@ -128,10 +139,10 @@ struct AudioTimelineProjection: Sendable, Equatable {
         let restoredEndpoint = openings.contains {
             time > Double($0.original.lowerBound) / 48_000 && time <= Double($0.original.upperBound) / 48_000
         }
-        let shift = insertions.filter {
-            let boundary = Double($0.baseFrame) / 48_000
-            return followingInsertions || restoredEndpoint ? boundary <= base : boundary < base
-        }.reduce(0) { $0 + Double($1.region.durationFrames) / 48_000 }
+        let count = Self.firstIndex(in: insertionBoundaries) { boundary in
+            followingInsertions || restoredEndpoint ? boundary > base : boundary >= base
+        }
+        let shift = count == 0 ? 0 : insertedSeconds[count - 1]
         return cutGeometry.editedTime(time) + shift
     }
 

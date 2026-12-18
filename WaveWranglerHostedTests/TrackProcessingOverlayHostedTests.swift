@@ -168,14 +168,15 @@ struct TrackProcessingOverlayHostedTests {
         #expect(!hasCancel(host))
     }
 
-    @Test func blockingWaveformPreparationHasALongerVisualGraceThanPlayback() async throws {
-        let operation = TrackProcessingOperation(kind: .waveforms, title: "Preparing waveforms",
-            detail: "No usable measured snapshot is available yet.", fraction: nil, canCancel: true)
+    @Test(arguments: [TrackProcessingOperation.Kind.waveforms, .productionMixPreparation])
+    func waveformAndMixPreparationStayHiddenPastThePreviewDelay(_ kind: TrackProcessingOperation.Kind) async throws {
+        let operation = TrackProcessingOperation(kind: kind, title: "Preparing",
+            detail: "Waiting for synthetic audio.", fraction: nil, canCancel: true)
         let host = HostedTimelineWindow(width: 520, height: 240, content: presentation(operation))
         defer { host.close() }
         try await host.settle()
         try await Task.sleep(for: .milliseconds(350))
-        #expect(!hasCancel(host), "Cold waveform preparation must not use the shorter playback grace period.")
+        #expect(!hasCancel(host), "Fast mix and waveform preparation must not flash the overlay.")
         try await Task.sleep(for: .milliseconds(650))
         try await host.settle()
         #expect(hasCancel(host))

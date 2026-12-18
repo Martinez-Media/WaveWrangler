@@ -55,6 +55,46 @@ struct KaiserSincKernel: Sendable {
         }
     }
 
+    @inline(__always)
+    static func sample(_ input: [Float], base: Int, weights: [Double], taps: Range<Int>) -> Float {
+        weights.withUnsafeBufferPointer { w in
+            input.withUnsafeBufferPointer { x in
+                var sum = 0.0
+                for tap in taps { sum += w[tap] * Double(x[base + tap]) }
+                return Float(sum)
+            }
+        }
+    }
+
+    /// Independent outputs can run side by side, but each lane must sum every
+    /// tap in source order. Edge samples use only the current span's support.
+    static func renderPhase(input: [Float], support: Range<Int>, firstTap: Int, advance: Int,
+                            weights: [Double], tapCount: Int, output: inout [Float],
+                            slots: Range<Int>, period: Int) {
+        var base = firstTap, slot = slots.lowerBound
+        while slot < slots.upperBound {
+            if slot + 3 * period < slots.upperBound, base >= support.lowerBound,
+               base + 3 * advance + tapCount <= support.upperBound {
+                var sums = SIMD4<Double>.zero
+                for tap in 0..<tapCount {
+                    let i = base + tap
+                    let values = SIMD4<Double>(Double(input[i]), Double(input[i + advance]),
+                        Double(input[i + 2 * advance]), Double(input[i + 3 * advance]))
+                    sums += values * weights[tap]
+                }
+                for lane in 0..<4 { output[slot + lane * period] = Float(sums[lane]) }
+                slot += 4 * period
+                base += 4 * advance
+            } else {
+                let lo = max(0, support.lowerBound - base)
+                let hi = min(tapCount, support.upperBound - base)
+                output[slot] = sample(input, base: base, weights: weights, taps: lo..<hi)
+                slot += period
+                base += advance
+            }
+        }
+    }
+
     static func sinc(_ x: Double) -> Double {
         x == 0 ? 1 : sin(Double.pi * x) / (Double.pi * x)
     }

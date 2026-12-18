@@ -78,7 +78,8 @@ supplemental Audio Clips and fades, speaker processing, and Master processing.
 It follows Episode Start/End and any enabled speaker-boundary restriction.
 After a cut, the mixer can reuse compatible effects without reloading them.
 It resets their playback history so sound from the previous pass does not
-carry into the new audition. The preparation overlay still appears when needed.
+carry into the new audition. **Preparing playback** appears only if the mix
+still needs preparation after one second. You can press Stop immediately.
 
 Playback can reuse unchanged audio after a cut. Each Play checks
 access again. If a required recording changes or becomes unavailable during

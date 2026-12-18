@@ -144,6 +144,23 @@ struct RenderBehaviorTests {
         #expect(chunked.report.chunks == (29100 + chunk - 1) / chunk)
     }
 
+    @Test func periodicConversionWithFractionalOriginMatchesSinglePhaseChunksBitForBit() async throws {
+        let fixture = try SingleSpan(rate: 44_100, frames: 12_347, b: q(1, 336_000))
+        let input = (0..<2).map { channel in
+            (0..<12_347).map { frame in Float((frame * (channel + 7)) % 257 - 128) / 128 }
+        }
+        let provider = ArrayProvider(buffers: [fixture.id: input])
+        let range: Range<Int64> = -12..<13_500
+        // A 64-frame chunk cannot repeat the 160-frame phase cycle.
+        let scalar = try await renderToArrays(fixture.request(48_000, range, channels: 2, recipe: recipe(chunk: 64)),
+                                              provider: provider)
+        let grouped = try await renderToArrays(fixture.request(48_000, range, channels: 2), provider: provider)
+        for channel in input.indices {
+            let same = zip(scalar.product[channel], grouped.product[channel]).allSatisfy { $0.bitPattern == $1.bitPattern }
+            #expect(same)
+        }
+    }
+
     /// One transform, one phase per frame, for every channel: identical inputs give bitwise-identical
     /// outputs, in request order, whatever the channel order and grouping.
     @Test func identicalChannelsRenderIdentically() async throws {
