@@ -64,6 +64,30 @@ destination and a separate `-derivedDataPath`. For hosted/UI runtime work,
 follow the [GUI build/stage/run procedure](gui-testing.md) instead of running
 `xcodebuild test` on the desktop.
 
+### Generated editor timings
+
+Run the optimized package harness without other builds competing for CPU:
+
+```sh
+umask 022
+WW_EDITOR_TIMING=1 WW_LISTENING_BENCHMARK=1 SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
+  swift test -c release -Xswiftc -DDEBUG --package-path Packages/WaveWranglerKit \
+  --scratch-path .build/perf-swiftpm --jobs 2 --no-parallel \
+  --filter 'denseEditLookups|generatedStereoFadeTiming|generatedMixTiming|generatedDeliveryTiming|ListeningRenderStartupTests'
+```
+
+`-DDEBUG` exposes package test hooks; this is an optimized test binary, not the
+distributed app. Compare identical harnesses, build settings and machines.
+Check output checksums first, then report the first observation separately
+from the median of the next five. The mixer measures five seconds of eight
+distinct generated speaker inputs without effects, in live-sized blocks and
+one offline window. The WAV job measures normalized delivery with and without
+an eight-track stereo mix from memory, including verification and publication
+in a temporary directory. Neither measures device latency or source I/O.
+The supplemental fade includes witnessed reads of generated local files.
+The unhosted `WaveformNavigationProjectionTests` reports CPU projection time,
+not screen refresh or end-to-end interaction latency.
+
 ### Generated catalog memory measurements
 
 The opt-in persistence probe separates fixture generation from fresh-process

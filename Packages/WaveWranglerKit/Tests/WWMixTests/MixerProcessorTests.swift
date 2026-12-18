@@ -52,6 +52,50 @@ struct MixFixture {
 
 @Suite("Shared mixer processing", .serialized)
 struct MixerProcessorTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WW_EDITOR_TIMING"] == "1"))
+    func generatedMixTiming() async throws {
+        let f = MixFixture()
+        let sources = (0..<8).map { _ in
+            SourceRecord(displayNameHint: "Generated", observations: .init(channelCount: .known(1)))
+        }
+        let episode = Episode(title: "Generated", sources: sources, speakerAssignments: sources.map {
+            .init(speakerID: SpeakerID(), primary: .init(sourceID: $0.id, statedChannel: 0), primaryConfirmation: .userConfirmed)
+        })
+        let recipe = try MixerRecipe(episode: episode, sources: sources.map { f.snapshot($0) }, programFrames: 0..<240_000)
+        let channels = Dictionary(uniqueKeysWithValues: recipe.routes.enumerated().map { index, route in
+            let samples = (0..<240_000).map { Float(($0 * (index + 1)) % 317 - 158) / 1024 }
+            return (route.reference, samples)
+        })
+        var expected: [[Float]]?
+        for live in [false, true] {
+            let size = live ? MixerRecipe.blockFrames : MixerRecipe.maximumWindowFrames
+            let windows = stride(from: 0, to: 240_000, by: size).map { first in
+                let end = min(240_000, first + size)
+                return MixerPCMWindow(frames: Int64(first)..<Int64(end),
+                                      channels: channels.mapValues { Array($0[first..<end]) })
+            }
+            for _ in 0..<6 {
+                let processor = try MixerProcessor(recipe: recipe, speakerUnits: recipe.routes.map { _ in [] },
+                    masterUnits: [], livePlayback: live, offlineRendering: !live)
+                if live { try await processor.beginPlaybackPass(at: 0) }
+                var output = [[Float](), [Float]()]
+                let start = ContinuousClock.now
+                for window in windows {
+                    let block = try await processor.process(window)
+                    for channel in 0..<2 { output[channel] += block.channels[channel] }
+                }
+                let elapsed = start.duration(to: .now)
+                let checksum = output.flatMap { $0 }.reduce(UInt64(0)) { ($0 &* 31) &+ UInt64($1.bitPattern) }
+                print("EDITOR_TIMING eight-speaker-\(live ? "live" : "offline") elapsed=\(elapsed) checksum=\(checksum)")
+                #expect(output.allSatisfy { $0.count == 240_000 })
+                if let expected {
+                    let identical = output == expected
+                    #expect(identical)
+                } else { expected = output }
+            }
+        }
+    }
+
     @Test(arguments: [false, true], [0, 23])
     func stoppedAndCompletedLiveGraphsRestartWithCleanEffectsAndFrameClocks(completed: Bool, latency: Int) async throws {
         let f = MixFixture()

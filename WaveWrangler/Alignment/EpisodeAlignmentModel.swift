@@ -87,8 +87,8 @@ final class EpisodeAlignmentModel {
                 fraction: nil, canCancel: false)
         }
         if isPreparingAudition {
-            return .init(kind: .audioPreparation, title: "Preparing playback", detail: auditionLabel,
-                fraction: nil, canCancel: true)
+            return .init(kind: hasProductionPlayback ? .productionMixPreparation : .audioPreparation,
+                title: "Preparing playback", detail: auditionLabel, fraction: nil, canCancel: true)
         }
         if (isLoadingWaveforms || isLoadingOverview),
            audioEditor.episode?.alignmentSources.isEmpty == false, !hasUsableWaveformPresentation {

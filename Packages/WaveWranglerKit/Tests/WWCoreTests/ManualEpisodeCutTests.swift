@@ -37,6 +37,21 @@ struct ManualEpisodeCutTests {
         }
     }
 
+    @Test func shortWindowsAcrossManySignedSeamsMatchKeptSamples() throws {
+        let edits = stride(from: Int64(-900), through: 900, by: 17).map { cut($0, $0 + 5) }
+        let timeline = try ManualCutTimeline(cuts: edits.reversed())
+        let retained = (Int64(-950)..<950).filter { frame in
+            !edits.contains { $0.startFrame <= frame && frame < $0.endFrame }
+        }
+        for start in stride(from: 0, to: retained.count - 33, by: 7) {
+            let frame = Int64(start) - 950
+            let ranges = timeline.alignedRanges(forEditedFrames: frame..<(frame + 33))
+            #expect(ranges.flatMap { $0 } == Array(retained[start..<(start + 33)]))
+            #expect(timeline.alignedFrame(forEditedFrame: frame) == retained[start])
+            #expect(timeline.editedFrame(forAlignedFrame: retained[start]) == frame)
+        }
+    }
+
     @Test func overlappingAndAdjacentCutsRemoveTheirUnionOnlyOnce() throws {
         let cuts = [cut(20, 40), cut(10, 30), cut(40, 50), cut(60, 70)]
         let map = try ManualCutTimeline(cuts: cuts)

@@ -1,9 +1,36 @@
 import Foundation
 import Testing
+import WWCommonEdit
 import WWCore
 
 @Suite("Waveform silhouette and scroll projection")
 struct WaveformNavigationProjectionTests {
+    @Test func waveformInsertionOffsetsKeepBothBoundaryAffinities() throws {
+        let regions = (0..<120).map { index in
+            AudioInsertionRegion(anchor: .programOrigin(frame: Int64(index / 2) * 48_000),
+                                 durationFrames: Int64(index + 1) * 17)
+        }
+        let episode = Episode(title: "Generated", audioArrangement: .init(insertionRegions: regions))
+        let timeline = try ProgramTimeline(episode: episode)
+        let projection = AudioTimelineProjection(program: timeline)
+        let epoch = RecordingEpochID()
+        let bins = (0..<60_000).map {
+            stroke(Double($0) / 1_000...Double($0 + 1) / 1_000, amplitude: 0.5, epoch: epoch)
+        }
+        let start = ContinuousClock.now
+        let result = projection.project(bins)
+        print("INSERTION_PROJECTION bins=\(bins.count) regions=\(regions.count) elapsed=\(start.duration(to: .now))")
+        try #require(result.count == bins.count)
+        var offset = 0.0
+        for second in 0..<60 {
+            for region in regions[(second * 2)..<(second * 2 + 2)] {
+                offset += Double(region.durationFrames) / 48_000
+            }
+            #expect(result[second * 1_000].displayRange.lowerBound == Double(second) + offset)
+            #expect(result[second * 1_000 + 999].displayRange.upperBound == Double(second + 1) + offset)
+        }
+    }
+
     @Test func denseCutProjectionPreservesMeasuredBinsAndBoundarySemantics() throws {
         let edits: [ManualEpisodeCut] = (0..<100).map { index in
             let start = Int64(index) * 432_000 + 48_000

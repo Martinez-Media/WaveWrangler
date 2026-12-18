@@ -40,6 +40,13 @@ the seam while retaining the whole clip; the exclusive cut end belongs to later
 dialogue. A clip spanning a cut is not shortened. Production collapses **all**
 active cuts regardless of view, mute or Solo.
 
+`ManualCutTimeline` indexes cumulative removed frames. The inverse skips a
+cut at exact seam equality. Program window queries seek into the ordered
+dialogue and insertion spans and merge only intersecting spans, emitting
+explicit gaps. Waveform projection indexes insertion durations in saved
+boundary order: starts include all insertions at the boundary; exclusive ends
+exclude them except for restored review endpoints.
+
 After a successful scissors or review-row cut, seek relative to the new
 edited join. The device-local Autoplay after cut preference defaults off.
 When enabled, use normal transport, not a
@@ -123,7 +130,9 @@ Do not replace sample-preserving windows with approximate second values.
 interpolation, finite levels 0-1 and literal zero. Empty is unity and endpoint
 levels hold. Retain supporting knots outside a trim/window; they can determine
 the audible slope and are read-only in that window. Placement changes do not
-rewrite source-local envelope coordinates.
+rewrite source-local envelope coordinates. Integer knots and integer window
+origins use exact frame differences before the final binary64 division.
+Fractional knots or trim origins retain the full rational evaluation.
 
 `AudioEnvelopeEditing` prepares a full reviewed value. Fades start at the current
 clip-local playhead and end strictly later within audible output. Start/end

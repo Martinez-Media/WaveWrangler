@@ -47,8 +47,18 @@ public struct ManualEpisodeCut: Sendable, Equatable, Codable, Identifiable {
 public struct ManualCutTimeline: Sendable, Equatable {
     public let removals: [Range<Int64>]
     public static let unedited = Self(removals: [])
+    private let removedThrough: [Int64]
 
-    private init(removals: [Range<Int64>]) { self.removals = removals }
+    private init(removals: [Range<Int64>]) {
+        self.removals = removals
+        var removed: Int64 = 0
+        removedThrough = removals.map {
+            removed += $0.upperBound - $0.lowerBound
+            return removed
+        }
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.removals == rhs.removals }
 
     public init(cuts: [ManualEpisodeCut]) throws(DomainError) {
         guard cuts.allSatisfy(\.isValid) else { throw .invalidCleanup }
@@ -64,22 +74,26 @@ public struct ManualCutTimeline: Sendable, Equatable {
     }
 
     public func editedFrame(forAlignedFrame frame: Int64) -> Int64 {
-        var removed: Int64 = 0
-        for span in removals {
-            if frame < span.lowerBound { break }
-            removed += min(frame, span.upperBound) - span.lowerBound
-            if frame < span.upperBound { break }
+        edit(atAlignedFrame: frame).frame
+    }
+
+    package func edit(atAlignedFrame frame: Int64) -> (frame: Int64, removal: Range<Int64>?) {
+        let index = removals.firstOrderedIndex { $0.upperBound > frame }
+        let removed = index == 0 ? 0 : removedThrough[index - 1]
+        if index < removals.count, frame >= removals[index].lowerBound {
+            return (removals[index].lowerBound - removed, removals[index])
         }
-        return frame - removed
+        return (frame - removed, nil)
+    }
+
+    private func firstCut(afterEditedFrame frame: Int64) -> Int {
+        // The end minus the cumulative removal is the collapsed seam. Equality skips it.
+        removals.indices.firstOrderedIndex { removals[$0].upperBound - removedThrough[$0] > frame }
     }
 
     public func alignedFrame(forEditedFrame frame: Int64) -> Int64 {
-        var removed: Int64 = 0
-        for span in removals {
-            if frame < span.lowerBound - removed { break }
-            removed += span.upperBound - span.lowerBound
-        }
-        return frame + removed
+        let index = firstCut(afterEditedFrame: frame)
+        return index == 0 ? frame : frame + removedThrough[index - 1]
     }
 
     public func editedTime(forAlignedTime time: Double) -> Double {
@@ -108,16 +122,14 @@ public struct ManualCutTimeline: Sendable, Equatable {
     public func alignedRanges(forEditedFrames frames: Range<Int64>) -> [Range<Int64>] {
         var result: [Range<Int64>] = []
         var cursor = frames.lowerBound
-        var removed: Int64 = 0
-        for span in removals {
-            let seam = span.lowerBound - removed
-            if cursor < min(seam, frames.upperBound) {
-                let end = min(seam, frames.upperBound)
-                result.append((cursor + removed)..<(end + removed))
-                cursor = end
-            }
-            if cursor >= frames.upperBound { break }
-            removed += span.upperBound - span.lowerBound
+        let first = firstCut(afterEditedFrame: cursor)
+        var removed = first == 0 ? 0 : removedThrough[first - 1]
+        for index in first..<removals.count {
+            let seam = removals[index].lowerBound - removed
+            if seam >= frames.upperBound { break }
+            result.append((cursor + removed)..<removals[index].lowerBound)
+            cursor = seam
+            removed = removedThrough[index]
         }
         if cursor < frames.upperBound {
             result.append((cursor + removed)..<(frames.upperBound + removed))
@@ -128,10 +140,10 @@ public struct ManualCutTimeline: Sendable, Equatable {
     public func keptAlignedRanges(in range: ClosedRange<Double>) -> [ClosedRange<Double>] {
         var result: [ClosedRange<Double>] = []
         var cursor = range.lowerBound
-        for span in removals {
+        let first = removals.firstOrderedIndex { Double($0.upperBound) / Double(ManualEpisodeCut.frameRate) > cursor }
+        for span in removals[first...] {
             let lo = Double(span.lowerBound) / Double(ManualEpisodeCut.frameRate)
             let hi = Double(span.upperBound) / Double(ManualEpisodeCut.frameRate)
-            if hi <= cursor { continue }
             if lo > range.upperBound { break }
             if lo > cursor { result.append(cursor...min(lo, range.upperBound)) }
             cursor = max(cursor, hi)
@@ -139,6 +151,18 @@ public struct ManualCutTimeline: Sendable, Equatable {
         }
         if cursor <= range.upperBound { result.append(cursor...range.upperBound) }
         return result
+    }
+}
+
+extension RandomAccessCollection where Index == Int {
+    /// First true position in a false-then-true partition, or endIndex.
+    @inlinable package func firstOrderedIndex(where predicate: (Element) -> Bool) -> Int {
+        var lo = startIndex, hi = endIndex
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if predicate(self[mid]) { hi = mid } else { lo = mid + 1 }
+        }
+        return lo
     }
 }
 

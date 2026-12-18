@@ -126,6 +126,8 @@ struct UnifiedWorkspaceHostedTests {
         try #require(f.model.hasActiveSelection)
         f.model.toggleTimelinePlayback(cleanup: cleanup)
         #expect(f.model.hasProductionPlayback)
+        let preparation = f.model.trackProcessingOperation?.kind
+        #expect(preparation == .productionMixPreparation)
         #expect(f.model.isPreparingAudition && f.model.canStopAudition,
                 "A requested audition is stoppable before its asynchronous task starts.")
         try await wait { f.model.canStopAudition || f.model.lastError != nil }

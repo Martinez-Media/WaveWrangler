@@ -31,6 +31,14 @@ drift correction can fall behind real-time production despite a fast AU callback
 Changes to output samples or asset representation require renderer/recipe/format
 version changes and cache invalidation, not silent reuse of historical keys.
 
+Integral unit-step runs copy planar slices. For other affine runs and nominal
+clip conversion, the reduced step's denominator gives the exact phase period.
+Group equal phases only within the same run and chunk, using one tap vector.
+SIMD lanes represent independent output frames, never partial sums of one
+sample. Keep binary64 tap order and normalization unchanged, clip each edge
+to its original support, and share weights across channels. When a phase
+does not repeat, calculate its support once for all channels.
+
 Adaptive rendering uses one multichannel native TimePitch at zero pitch, retaining
 channel relationships. Processing is bounded and region-anchored (12-second
 regions plus context/crossfades), with five-second versioned cache tiles.
@@ -98,8 +106,11 @@ out-of-process render and property calls without caching timing declarations.
 Effects may select vendor-specific offline processing quality.
 
 The processor reuses mono, stereo and summing scratch within a render window.
-Each route starts from its own input; delay lines and meters retain their own
-history. Native pull buffers remain unit-owned. Copy the returned output before
+Each route starts from its own input. Settled gains use a constant only when
+no speech gate or corresponding ramp is active. Delay compensation and inserts
+still run. Route meters accumulate peak, sum of squares and sample count in
+order after meter delay and preroll discard, without keeping a window of PCM
+per meter. Native pull buffers remain unit-owned. Copy the returned output before
 the next render, respecting the actual short-block length and silence flag.
 
 The offline renderer prepares at most one next source window while the current
@@ -156,6 +167,10 @@ surveillance continues while cached audio plays. Missing progress, source
 changes and underruns stop visibly rather than inserting success-shaped silence.
 `WWAUDIO_UNDERRUN v=2` emits aggregate counts/times only, not PCM, paths or
 vendor state.
+
+Production Mix and waveform preparation defer the track overlay for one second.
+Recording previews retain the 300 ms delay. Only the overlay waits: playback
+preparation, track blocking and Stop availability begin immediately.
 
 `WWAUDIO_STARTUP` reports time from a recording preview or mix request through initial
 scheduling, with the intentional host-clock lead reported separately. These

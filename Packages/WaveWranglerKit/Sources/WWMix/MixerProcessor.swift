@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import WWCommonEdit
 import WWCore
 
 /// Targets may change between prepared windows. Ramps are linear amplitude, 10 ms, sample-clocked.
@@ -277,16 +278,16 @@ public actor MixerProcessor {
             throw MixerFailure.discontinuousPCM
         }
         guard !window.frames.isEmpty, window.frames.count <= MixerRecipe.maximumWindowFrames,
-              Set(window.channels.keys) == Set(recipe.routes.map(\.reference)),
-              window.channels.values.allSatisfy({ $0.count == window.frames.count }),
+              window.channels.count == recipe.routes.count,
+              recipe.routes.allSatisfy({ window.channels[$0.reference]?.count == window.frames.count }),
               Set(window.audioTracks.keys) == Set(recipe.audioTracks.map(\.track)),
               window.audioTracks.values.allSatisfy({
                   $0.count == 2 && $0.allSatisfy({ $0.count == window.frames.count })
               }) else {
             throw MixerFailure.incompletePCM
         }
-        guard window.channels.values.allSatisfy({ $0.allSatisfy(\.isFinite) }),
-              window.audioTracks.values.allSatisfy({ $0.allSatisfy({ $0.allSatisfy(\.isFinite) }) }) else {
+        guard window.channels.values.allSatisfy(Self.isFinite),
+              window.audioTracks.values.allSatisfy({ $0.allSatisfy(Self.isFinite) }) else {
             throw MixerFailure.nonfinitePCM
         }
         do {
@@ -423,6 +424,7 @@ public actor MixerProcessor {
         guard !terminal else { throw MixerFailure.finished }
     }
     private static func amplitude(_ db: Double) -> Float { Float(pow(10, db / 20)) }
+    private static func isFinite(_ samples: [Float]) -> Bool { samples.allSatisfy { $0.isFinite } }
 
     private func render(_ samples: inout [[Float]], through unit: NativeAudioUnit) throws {
         try diagnostics.measure(.unitRender) { try unit.renderInPlace(&samples) }
@@ -444,14 +446,12 @@ public actor MixerProcessor {
         let firstFrame = recipe.programFrames.lowerBound + emitted
         let speechGate = recipe.production.flatMap { $0.restrictSpeech ? $0 : nil }
         let emittedCount = max(0, count - discarded)
-        func accumulator() -> [Float] {
-            var samples = [Float]()
-            samples.reserveCapacity(emittedCount)
-            return samples
-        }
-        var output = [accumulator(), accumulator()]
-        var metered = recipe.routes.map { _ in accumulator() }
-        var trackMeters = recipe.audioTracks.map { _ in [accumulator(), accumulator()] }
+        var outputLeft = [Float](repeating: 0, count: emittedCount)
+        var outputRight = [Float](repeating: 0, count: emittedCount)
+        var written = 0
+        var master = masterGain
+        var metered = recipe.routes.map { _ in MixerMeter.Accumulator() }
+        var trackMeters = recipe.audioTracks.map { _ in [MixerMeter.Accumulator(), MixerMeter.Accumulator()] }
 
         // One scratch block per layout, reused across routes and inserts. Only the last
         // block can be short; its exact length must reach the effects and delay lines.
@@ -475,28 +475,32 @@ public actor MixerProcessor {
             }
             for (index, route) in recipe.routes.enumerated() {
                 guard let source = channels[route.reference] else { throw MixerFailure.incompletePCM }
-                mono[0].withUnsafeMutableBufferPointer { samples in
-                    for frame in 0..<blockCount {
-                        let position = renderFrame + Int64(offset + frame)
-                        let allowed = speechGate == nil || speechGate?.speakerProgramFrames?.contains(position) == true
-                        samples[frame] = (allowed ? source[offset + frame] : 0) * inputGains[index].next()
+                var inputGain = inputGains[index]
+                if speechGate == nil, let gain = inputGain.constant {
+                    mono[0].withUnsafeMutableBufferPointer { samples in
+                        for frame in samples.indices { samples[frame] = source[offset + frame] * gain }
                     }
+                } else {
+                    mono[0].withUnsafeMutableBufferPointer { samples in
+                        for frame in samples.indices {
+                            let position = renderFrame + Int64(offset + frame)
+                            let allowed = speechGate == nil || speechGate?.speakerProgramFrames?.contains(position) == true
+                            samples[frame] = (allowed ? source[offset + frame] : 0) * inputGain.next()
+                        }
+                    }
+                    inputGains[index] = inputGain
                 }
                 for unit in speakerUnits[index] { try render(&mono, through: unit) }
                 delays[index].process(&mono[0])
-                mono[0].withUnsafeMutableBufferPointer { samples in
-                    for frame in 0..<blockCount {
-                        let speech = samples[frame] * (speechGate?.speechGain(atProgramFrame:
-                            programPosition(at: Int64(offset + frame - parallelLatency))) ?? 1)
-                        let left = speech * leftGains[index].next()
-                        let right = speech * rightGains[index].next()
-                        sum[0][frame] += left
-                        sum[1][frame] += right
-                        samples[frame] = max(abs(left), abs(right))
-                    }
+                var leftGain = leftGains[index], rightGain = rightGains[index]
+                sum.withUnsafeMutableBufferPointer { planes in
+                    mixSpeaker(&mono[0], left: &planes[0], right: &planes[1],
+                        leftGain: &leftGain, rightGain: &rightGain, gate: speechGate, offset: offset)
                 }
+                leftGains[index] = leftGain
+                rightGains[index] = rightGain
                 speakerMeterDelays[index].process(&mono[0])
-                metered[index] += mono[0].dropFirst(skip)
+                metered[index].append(mono[0].dropFirst(skip))
             }
             for (index, route) in recipe.audioTracks.enumerated() {
                 guard let input = audioTracks[route.track] else { throw MixerFailure.incompletePCM }
@@ -507,32 +511,72 @@ public actor MixerProcessor {
                 for unit in audioTrackUnits[index] { try render(&stereo, through: unit) }
                 for channel in 0..<2 {
                     audioTrackDelays[index][channel].process(&stereo[channel])
-                    for frame in 0..<blockCount {
-                        let sample = stereo[channel][frame] * audioTrackGains[index][channel].next()
-                        guard sample.isFinite else { throw MixerFailure.nonfinitePCM }
-                        sum[channel][frame] += sample
-                        stereo[channel][frame] = sample
-                    }
+                    try mixTrack(&stereo[channel], into: &sum[channel], gain: &audioTrackGains[index][channel])
                     audioTrackMeterDelays[index][channel].process(&stereo[channel])
-                    trackMeters[index][channel] += stereo[channel].dropFirst(skip)
+                    trackMeters[index][channel].append(stereo[channel].dropFirst(skip))
                 }
             }
             for unit in masterUnits { try render(&sum, through: unit) }
+            let l = sum[0], r = sum[1]
             for frame in 0..<blockCount {
-                let gain = masterGain.next()
-                let left = sum[0][frame] * gain, right = sum[1][frame] * gain
+                let gain = master.next()
+                let left = l[frame] * gain, right = r[frame] * gain
                 guard left.isFinite, right.isFinite else { throw MixerFailure.nonfinitePCM }
-                if frame >= skip { output[0].append(left); output[1].append(right) }
+                if frame >= skip {
+                    outputLeft[written] = left
+                    outputRight[written] = right
+                    written += 1
+                }
             }
         }
+        masterGain = master
         renderFrame += Int64(count)
-        emitted += Int64(output[0].count)
-        return MixerPCMOutput(firstFrame: firstFrame, channels: output,
+        emitted += Int64(outputLeft.count)
+        return MixerPCMOutput(firstFrame: firstFrame, channels: [outputLeft, outputRight],
             speakerMeters: Dictionary(uniqueKeysWithValues: zip(recipe.routes, metered).map {
                 ($0.0.speaker, MixerMeter($0.1))
             }), audioTrackMeters: Dictionary(uniqueKeysWithValues: zip(recipe.audioTracks, trackMeters).map {
                 ($0.0.track, $0.1.map(MixerMeter.init))
             }))
+    }
+
+    private func mixSpeaker(_ samples: inout [Float], left: inout [Float], right: inout [Float],
+                            leftGain: inout GainRamp, rightGain: inout GainRamp,
+                            gate: EpisodeProductionProjection?, offset: Int) {
+        if gate == nil, let leftScale = leftGain.constant, let rightScale = rightGain.constant {
+            samples.withUnsafeMutableBufferPointer { samples in
+                left.withUnsafeMutableBufferPointer { left in
+                    right.withUnsafeMutableBufferPointer { right in
+                        for frame in samples.indices {
+                            let value = samples[frame]
+                            let l = value * leftScale, r = value * rightScale
+                            left[frame] += l
+                            right[frame] += r
+                            samples[frame] = max(abs(l), abs(r))
+                        }
+                    }
+                }
+            }
+            return
+        }
+        for frame in samples.indices {
+            let speech = samples[frame] * (gate?.speechGain(atProgramFrame:
+                programPosition(at: Int64(offset + frame - parallelLatency))) ?? 1)
+            let l = speech * leftGain.next()
+            let r = speech * rightGain.next()
+            left[frame] += l
+            right[frame] += r
+            samples[frame] = max(abs(l), abs(r))
+        }
+    }
+
+    private func mixTrack(_ samples: inout [Float], into sum: inout [Float], gain: inout GainRamp) throws {
+        for frame in samples.indices {
+            let sample = samples[frame] * gain.next()
+            guard sample.isFinite else { throw MixerFailure.nonfinitePCM }
+            sum[frame] += sample
+            samples[frame] = sample
+        }
     }
 }
 
@@ -540,6 +584,7 @@ struct GainRamp {
     private var value: Float
     private var target: Float
     private var remaining = 0
+    var constant: Float? { remaining == 0 ? value : nil }
     init(_ value: Float) { self.value = value; target = value }
     mutating func reset() { value = target; remaining = 0 }
     mutating func set(_ target: Float) {

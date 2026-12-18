@@ -30,6 +30,20 @@ struct AudioEnvelopeEvaluatorTests {
         #expect(throws: AudioEnvelopeError.outsideClip(101)) { try evaluator.amplitude(atLocalFrame: 101) }
     }
 
+    @Test func windowedFrameGainsMatchExactCoordinateEvaluationBitForBit() throws {
+        let end = AudioArrangement.frameLimit
+        let envelope = AudioClipEnvelope(points: [
+            .init(frame: 0, amplitude: 0.91), .init(frame: end + 123, amplitude: 0.04),
+            .init(frame: end + 257, amplitude: 0.89), .init(frame: end * 2, amplitude: 0),
+        ], window: .init(offset: try .init(numerator: end)))
+        let evaluator = try AudioEnvelopeEvaluator(envelope: envelope, durationFrames: end)
+        for frame: Int64 in [0, 1, 122, 123, 124, 256, 257, 258, end / 3, end - 1, end] {
+            let exact = try evaluator.amplitude(atLocalCoordinate: .init(numerator: frame))
+            let actual = try evaluator.amplitude(atLocalFrame: frame)
+            #expect(actual.bitPattern == exact.bitPattern)
+        }
+    }
+
     @Test func seeksAndAnyChunkPartitionEvaluateTheSameCurve() throws {
         let evaluator = try AudioEnvelopeEvaluator(envelope: curve, durationFrames: 100)
         let whole = try (Int64(0)..<100).map { try evaluator.amplitude(atLocalFrame: $0) }
