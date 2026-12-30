@@ -19,6 +19,7 @@ extension ShowDocument: EditCheckpointOfferProviding {
             case .restore: .restore(createdAt: createdAt)
             case .copyOnlyWhileAnotherRestoreIsInEffect: .anotherSession(createdAt: createdAt)
             case .copyOnlyOlderRevision: .olderRevision(createdAt: createdAt)
+            case .copyOnlyUnscoped: .unscoped(createdAt: createdAt)
             }
         }
         guard !offer.problems.isEmpty else { return nil }

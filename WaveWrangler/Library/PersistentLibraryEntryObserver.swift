@@ -129,7 +129,7 @@ final class PersistentLibraryEntryObserver: LibraryEntryObserving {
 
     func openShow(_ id: ShowID, readOnly: Bool, display: Bool) async throws -> ShowDocument {
         if let open = NSDocumentController.shared.documents.compactMap({ $0 as? ShowDocument }).first(where: { $0.store.residentModel.show.id == id }) {
-            if display { open.showWindows() }
+            if display { displayLibraryShow(open) }
             return open
         }
         let store = self.store
@@ -141,12 +141,7 @@ final class PersistentLibraryEntryObserver: LibraryEntryObserving {
             // Resolve, start the scope and verify the ShowID; the store ends access exactly once on any
             // failure, including a failed NSDocument open below.
             let grant = try await store.openVerified(id, opener: opener) { grant in
-                let (document, alreadyOpen) = try await NSDocumentController.shared.openDocument(withContentsOf: grant.url, display: display)
-                guard let show = document as? ShowDocument, show.store.residentModel.show.id == id else {
-                    if !alreadyOpen { document.close() }
-                    throw LibraryBackendError.differentShow
-                }
-                openedDocument = show
+                openedDocument = try await openMatchingLibraryShow(at: grant.url, id: id, display: display)
             }
             if let previous = grants[id] { store.endAccess(previous) }
             grants[id] = grant
@@ -179,9 +174,7 @@ final class PersistentLibraryEntryObserver: LibraryEntryObserving {
         panel.message = "Choose the show file. WaveWrangler checks the show inside the file, not its name."
         if let hint = pathHints[id] { panel.directoryURL = URL(filePath: hint).deletingLastPathComponent() }
         guard await panel.begin() == .OK, let url = panel.url else { return }
-        let document = try await NSDocumentController.shared.openDocument(withContentsOf: url, display: true)
-        guard let show = document.0 as? ShowDocument else { throw LibraryBackendError.notAShowFile }
-        guard show.store.residentModel.show.id == id else { throw LibraryBackendError.differentShow }
+        _ = try await openMatchingLibraryShow(at: url, id: id, display: true)
         // The window's open records the new location (read-write bookmark) via `noteOpenShow`.
     }
 

@@ -190,15 +190,25 @@ chain. All windows use that same owner; a verified adopted save clears the
 failure. Showing diagnostics neither retries publication nor overrides saving
 safety or exact-base conflict checks.
 
-Recovery is device-local and keyed by logical ID: validated prior publications
-(last three), unpublished edit checkpoints, conflicts and migration backups
-have distinct roles. They are not cross-device backup guarantees. A damaged
+Recovery is device-local: validated prior publications (last three),
+unpublished edit checkpoints, conflicts and migration backups have distinct
+roles. Native edit checkpoints are scoped by logical ID and local file identity
+(volume, file identifier, and creation time), so a same-volume rename preserves
+recovery. When a file is replaced at the same location, its predecessor's
+checkpoints can still be opened as separate copies. Without file identity,
+matching uses the resolved location and cannot track a move; untitled shows use
+their unique logical ID. Saving or discarding a Finder copy cannot remove
+another copy's active checkpoints. Unscoped legacy checkpoints also remain
+available as separate-copy offers; they are not restored in place.
+These records are not cross-device backup guarantees. A damaged
 document may offer a complete validated untitled recovery copy; do not merge
 fragments, silently overwrite the original, or discard unknown-newer bytes.
 An edit checkpoint cannot claim the document's URL was saved.
 
-A Duplicate gets a new `ShowID`. A Finder copy keeps the ID and must expose the
-collision rather than silently merging histories or grants. Library location
+A Duplicate gets a new `ShowID` and keeps every ordered catalog slot without
+sharing mutable residency. A Finder copy keeps the ID and must expose the
+collision rather than silently merging histories or grants. Library Locate
+verifies identity before displaying or linking the chosen show. Library location
 changes use the pending journal and copy/verify/switch protocol, not a path
 preference change before the new copy is known durable.
 
@@ -265,9 +275,10 @@ access. Those display values are not source-binding or publication authority.
 Save a Copy Elsewhere remains synchronous while adopting a new logical show
 identity and replacing Undo history, so late edits cannot be overwritten.
 
-One shared lane serializes publication, background checkpoint encoding/writing
-and automatic recovery cleanup. Checkpoints allow at most one in-flight snapshot
-per document; late status updates check model generation, base and close state.
+One shared lane serializes publication, background checkpoint encoding/writing,
+setting records aside on open, and automatic recovery cleanup. Checkpoints allow
+at most one in-flight snapshot per document and defer during publication; late
+status updates check model generation, base, ownership and close state.
 Close drains queued recovery work before returning. Don't Save then finishes
 discarding checkpoints, preventing a late write or immediate termination from
 resurrecting discarded recovery; a cleanup failure visibly refuses close.

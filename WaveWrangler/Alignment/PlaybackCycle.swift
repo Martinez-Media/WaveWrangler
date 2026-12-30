@@ -33,6 +33,36 @@ struct PlaybackCycleCursor {
     }
 }
 
+enum ProductionPlaybackBounds {
+    static func frames(in extent: Range<Int64>, start: Double, end: Double? = nil) throws -> Range<Int64> {
+        let rate = Double(AudioArrangement.frameRate)
+        let first = Double(extent.lowerBound) / rate
+        let last = Double(extent.upperBound) / rate
+        guard start.isFinite, !extent.isEmpty else { throw WaveformWindowError.invalidWindow }
+        if let end {
+            guard end.isFinite, end > start, end > first, start < last else {
+                throw WaveformWindowError.invalidWindow
+            }
+        }
+        let lower: Int64
+        if start <= first || (end == nil && start >= last) {
+            lower = extent.lowerBound
+        } else {
+            guard let frame = Int64(exactly: floor(start * rate)) else { throw WaveformWindowError.invalidWindow }
+            lower = max(frame, extent.lowerBound)
+        }
+        let upper: Int64
+        if let end, end < last {
+            guard let frame = Int64(exactly: ceil(end * rate)) else { throw WaveformWindowError.invalidWindow }
+            upper = min(frame, extent.upperBound)
+        } else {
+            upper = extent.upperBound
+        }
+        guard lower < upper else { throw WaveformWindowError.invalidWindow }
+        return lower..<upper
+    }
+}
+
 /// Ungained samples in original aligned coordinates, before cuts or speaker
 /// mutes. The runtime checks current access and the accepted map on both sides.
 struct PlaybackDialogueCache {
@@ -153,24 +183,63 @@ private struct PlaybackGrid {
     }
 }
 
-/// Retain ungained cycle tiles and the current decode tile, never rendered/frozen controls.
+/// Keep the current decode tile and favor the start of the loop, where playback has to wrap.
+private struct CycleTileRetention<Value> {
+    private struct Entry {
+        let frames: Range<Int64>
+        let samples: Int
+        let value: Value
+    }
+    private var entries: [Int64: Entry] = [:]
+    private var retainedSamples = 0
+    private let sampleLimit: Int
+
+    init(byteLimit: Int) { sampleLimit = byteLimit / MemoryLayout<Float>.stride }
+
+    var count: Int { entries.count }
+    var byteCount: Int { retainedSamples * MemoryLayout<Float>.stride }
+    subscript(key: Int64) -> Value? { entries[key]?.value }
+
+    mutating func restrict(to frame: Int64, cycle: Range<Int64>?) {
+        let stale = entries.values.filter { !$0.frames.contains(frame) && cycle?.overlaps($0.frames) != true }
+        for entry in stale { remove(entry.frames.lowerBound) }
+    }
+
+    mutating func insert(_ value: Value, frames: Range<Int64>, samples: Int) {
+        let key = frames.lowerBound
+        remove(key)
+        guard samples <= sampleLimit else { return }
+        while entries.count >= 64 || retainedSamples + samples > sampleLimit {
+            guard let last = entries.keys.max() else { break }
+            remove(last)
+        }
+        entries[key] = Entry(frames: frames, samples: samples, value: value)
+        retainedSamples += samples
+    }
+
+    private mutating func remove(_ key: Int64) {
+        if let entry = entries.removeValue(forKey: key) { retainedSamples -= entry.samples }
+    }
+}
+
+/// Retain ungained cycle tiles, never rendered/frozen controls.
 actor ProductionCyclePCMCache {
-    private var tiles: [Int64: MixerPCMWindow] = [:]
+    private var tiles: CycleTileRetention<MixerPCMWindow>
     private let grid: PlaybackGrid
     private let prepare: @Sendable (Range<Int64>) async throws -> MixerPCMWindow
 
-    init(bounds: Range<Int64>, origin: Int64? = nil,
+    init(bounds: Range<Int64>, origin: Int64? = nil, byteLimit: Int = 16 << 20,
          prepare: @escaping @Sendable (Range<Int64>) async throws -> MixerPCMWindow) {
         grid = .init(bounds: bounds, width: Int64(MixerLiveTiming.sourceWindowFrames), origin: origin ?? bounds.lowerBound)
+        tiles = .init(byteLimit: byteLimit)
         self.prepare = prepare
     }
 
     func window(_ frames: Range<Int64>, retaining cycle: Range<Int64>?) async throws -> MixerPCMWindow {
+        try Task.checkCancellation()
         guard !frames.isEmpty, frames.lowerBound >= grid.bounds.lowerBound,
               frames.upperBound <= grid.bounds.upperBound else { throw MixerFailure.incompletePCM }
-        tiles = tiles.filter { _, tile in
-            tile.frames.contains(frames.lowerBound) || (cycle.map { $0.overlaps(tile.frames) } ?? false)
-        }
+        tiles.restrict(to: frames.lowerBound, cycle: cycle)
         var channels: [ChannelReference: [Float]] = [:]
         var tracks: [AudioTrackID: [[Float]]] = [:]
         var next = frames.lowerBound
@@ -187,7 +256,8 @@ actor ProductionCyclePCMCache {
                       tile.audioTracks.values.allSatisfy({
                           $0.count == 2 && $0.allSatisfy({ $0.count == range.count })
                       }) else { throw MixerFailure.incompletePCM }
-                tiles[key] = tile
+                tiles.insert(tile, frames: range, samples: tile.channels.values.reduce(0) { $0 + $1.count }
+                    + tile.audioTracks.values.joined().reduce(0) { $0 + $1.count })
             }
             if tile.frames == frames { return tile }
             let last = min(frames.upperBound, range.upperBound)
@@ -205,6 +275,7 @@ actor ProductionCyclePCMCache {
 
     #if DEBUG
     var retainedTileCount: Int { tiles.count }
+    var retainedByteCount: Int { tiles.byteCount }
     #endif
 }
 
@@ -214,7 +285,7 @@ struct SourcePCMWindow: PlaybackPCMWindow {
 }
 
 actor SourceCyclePCMCache {
-    private var tiles: [Int64: [SourceID: AlignmentAudioClip]] = [:]
+    private var tiles = CycleTileRetention<[SourceID: AlignmentAudioClip]>(byteLimit: 16 << 20)
     private let grid: PlaybackGrid
     private let prepare: @Sendable ([SourceID], Range<Int64>) async throws -> [SourceID: AlignmentAudioClip]
 
@@ -225,13 +296,11 @@ actor SourceCyclePCMCache {
     }
 
     func window(_ frames: Range<Int64>, sources: [SourceID], retaining cycle: Range<Int64>?) async throws -> SourcePCMWindow {
+        try Task.checkCancellation()
         guard !frames.isEmpty, frames.lowerBound >= grid.bounds.lowerBound, frames.upperBound <= grid.bounds.upperBound else {
             throw WaveformWindowError.invalidWindow
         }
-        tiles = tiles.filter { key, _ in
-            let range = grid.tile(at: key)
-            return range.contains(frames.lowerBound) || (cycle?.overlaps(range) ?? false)
-        }
+        tiles.restrict(to: frames.lowerBound, cycle: cycle)
         var result: [SourceID: AlignmentAudioClip] = [:]
         var next = frames.lowerBound
         while next < frames.upperBound {
@@ -248,7 +317,7 @@ actor SourceCyclePCMCache {
                               && $0.samples.count == range.count
                       }) else { throw WaveformWindowError.invalidSamples }
                 clips.merge(prepared) { _, new in new }
-                tiles[key] = clips
+                tiles.insert(clips, frames: range, samples: clips.values.reduce(0) { $0 + $1.samples.count })
             }
             if frames == range, clips.count == sources.count { return .init(frames: frames, clips: clips) }
             let last = min(frames.upperBound, range.upperBound)

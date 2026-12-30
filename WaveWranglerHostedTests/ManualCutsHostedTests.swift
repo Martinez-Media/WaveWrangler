@@ -23,6 +23,7 @@ struct ManualCutsHostedTests {
             ShowDocument.debugBeforeCheckpointEncoding = nil
         }
         let key = f.document.documentKey
+        let scope = f.document.checkpointScope
         try #require(f.document.store.apply("Change Before Close") { model throws(DomainError) in
             try model.renamingShow(to: "Unsaved checkpoint")
         })
@@ -30,7 +31,7 @@ struct ManualCutsHostedTests {
         DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { gate.resume() }
         f.document.close()
         #expect(!gate.timedOut && !gate.ranOnMainThread)
-        let retained = PersistenceEnvironment.recovery.latestEditCheckpoint(for: key)
+        let retained = PersistenceEnvironment.recovery.latestEditCheckpoint(for: key, scope: scope)
         #expect(retained == nil, "Don't Save must finish cleanup after the owned checkpoint before close returns.")
     }
 

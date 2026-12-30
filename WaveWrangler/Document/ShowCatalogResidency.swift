@@ -83,6 +83,17 @@ struct ShowCatalogRevision {
         header.operationModel(episodes: episodes.compactMap(\.resident))
     }
 
+    func duplicatedAsNewShow() -> Self {
+        let header = ShowCatalogHeader(header.operationModel(episodes: []).duplicatedAsNewShow())
+        let episodes = episodes.map { episode -> ShowEpisodeRevision in
+            switch episode.captured {
+            case .stored(let record): ShowEpisodeRevision(record, header: header)
+            case .resident(let value): ShowEpisodeRevision(value, header: header)
+            }
+        }
+        return Self(header: header, episodes: episodes)
+    }
+
     func captured(archiveOwner: ShowCatalog?) -> ShowCatalogDraft {
         ShowCatalogDraft(header: header, episodes: episodes.map(\.captured), archiveOwner: archiveOwner)
     }

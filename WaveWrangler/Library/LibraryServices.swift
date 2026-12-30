@@ -45,6 +45,27 @@ extension UTType {
     static var wwShow: UTType { UTType(DocumentTypes.show) ?? .package }
 }
 
+@MainActor
+func openMatchingLibraryShow(at url: URL, id: ShowID, display: Bool) async throws -> ShowDocument {
+    let (document, alreadyOpen) = try await NSDocumentController.shared.openDocument(withContentsOf: url, display: false)
+    guard let show = document as? ShowDocument else {
+        if !alreadyOpen { document.close() }
+        throw LibraryBackendError.notAShowFile
+    }
+    guard show.store.header.show.id == id else {
+        if !alreadyOpen { show.close() }
+        throw LibraryBackendError.differentShow
+    }
+    if display { displayLibraryShow(show) }
+    return show
+}
+
+@MainActor
+func displayLibraryShow(_ show: ShowDocument) {
+    if !show.windowControllers.contains(where: { $0.window != nil }) { show.makeWindowControllers() }
+    show.showWindows()
+}
+
 /// Result of choosing a library location (states-and-recovery §5.1, ST-33).
 enum LibraryMoveResult: Equatable, Sendable {
     /// Switched after verification; `message` is the message-bar text.
@@ -207,18 +228,13 @@ final class InMemoryLibraryBackend: LibraryPersisting, LibraryEntryObserving, Li
 
     func openShow(_ id: ShowID, readOnly: Bool, display: Bool) async throws -> ShowDocument {
         if let document = CommandRouter.openDocument(for: id) {
-            if display { document.showWindows() }
+            if display { displayLibraryShow(document) }
             return document
         }
         guard let url = locations[id] else { throw LibraryBackendError.showLocationUnknown }
         let interval = OpenSignposts.begin("library.openShow")
         defer { OpenSignposts.end(interval) }
-        let (document, alreadyOpen) = try await NSDocumentController.shared.openDocument(withContentsOf: url, display: display)
-        guard let show = document as? ShowDocument, show.store.residentModel.show.id == id else {
-            if !alreadyOpen { document.close() }
-            throw LibraryBackendError.differentShow
-        }
-        return show
+        return try await openMatchingLibraryShow(at: url, id: id, display: display)
     }
 
     func canRevealShow(_ id: ShowID) -> Bool { locations[id] != nil }
@@ -235,9 +251,7 @@ final class InMemoryLibraryBackend: LibraryPersisting, LibraryEntryObserving, Li
         panel.allowsMultipleSelection = false
         panel.message = "Choose the show file. WaveWrangler checks the show inside the file, not its name."
         guard await panel.begin() == .OK, let url = panel.url else { return }
-        let document = try await NSDocumentController.shared.openDocument(withContentsOf: url, display: true)
-        guard let show = document.0 as? ShowDocument else { throw LibraryBackendError.notAShowFile }
-        guard show.store.residentModel.show.id == id else { throw LibraryBackendError.differentShow }
+        _ = try await openMatchingLibraryShow(at: url, id: id, display: true)
     }
 
     func moveLibrary(to folder: URL?) async -> LibraryMoveResult {

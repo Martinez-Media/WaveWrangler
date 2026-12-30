@@ -4,10 +4,12 @@ import Foundation
 public struct StoredEditCheckpoint: Sendable, Equatable {
     public let url: URL
     public let record: Result<EditCheckpointRecord, EditCheckpointRecord.ReadError>
+    public let allowsRestore: Bool
 
-    public init(url: URL, record: Result<EditCheckpointRecord, EditCheckpointRecord.ReadError>) {
+    public init(url: URL, record: Result<EditCheckpointRecord, EditCheckpointRecord.ReadError>, allowsRestore: Bool = true) {
         self.url = url
         self.record = record
+        self.allowsRestore = allowsRestore
     }
 }
 
@@ -37,6 +39,7 @@ public struct EditCheckpointOffer<Payload: Codable & Sendable>: Sendable {
         public let record: EditCheckpointRecord
         public let relation: EditCheckpointRecord.Relation
         public let payload: Payload
+        let allowsRestore: Bool
     }
 
     /// Every usable record, newest first.
@@ -57,12 +60,15 @@ public struct EditCheckpointOffer<Payload: Codable & Sendable>: Sendable {
         case copyOnlyWhileAnotherRestoreIsInEffect
         /// Based on another (older) publication: opens only as a separate copy; never restored over newer work.
         case copyOnlyOlderRevision
+            /// No local ownership evidence ties a same-base checkpoint to this file.
+        case copyOnlyUnscoped
     }
 
     /// At most one restore is in effect per document; every other record is copy-only.
     public func candidateMode(restoreInEffect: Bool) -> CandidateMode? {
         guard let candidate else { return nil }
         guard candidate.relation == .basedOnCurrent else { return .copyOnlyOlderRevision }
+        guard candidate.allowsRestore else { return .copyOnlyUnscoped }
         return restoreInEffect ? .copyOnlyWhileAnotherRestoreIsInEffect : .restore
     }
 
@@ -112,7 +118,8 @@ public struct EditCheckpointOffer<Payload: Codable & Sendable>: Sendable {
                 continue
             }
             guard belongsToDocument(decoded.payload) else { problems.append(.damaged(entry.url)); continue }
-            usable.append(Candidate(url: entry.url, record: record, relation: record.relation(to: onDisk), payload: decoded.payload))
+            usable.append(Candidate(url: entry.url, record: record, relation: record.relation(to: onDisk),
+                                    payload: decoded.payload, allowsRestore: entry.allowsRestore))
         }
         usable.sort { ($0.record.createdAt, $0.record.checkpointSequence) > ($1.record.createdAt, $1.record.checkpointSequence) }
         return EditCheckpointOffer(usable: usable, problems: problems)
@@ -122,7 +129,8 @@ public struct EditCheckpointOffer<Payload: Codable & Sendable>: Sendable {
     /// while the offer was still showing). A restore is offered only while the base is still on disk.
     public func reassessed(against onDisk: RevisionFingerprint?) -> EditCheckpointOffer {
         EditCheckpointOffer(
-            usable: usable.map { Candidate(url: $0.url, record: $0.record, relation: $0.record.relation(to: onDisk), payload: $0.payload) },
+            usable: usable.map { Candidate(url: $0.url, record: $0.record, relation: $0.record.relation(to: onDisk),
+                                           payload: $0.payload, allowsRestore: $0.allowsRestore) },
             problems: problems
         )
     }

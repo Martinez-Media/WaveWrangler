@@ -48,6 +48,8 @@ recovery actions and **Space** to activate them.
 
 Read-only recovery and newer-format cases have different restrictions.
 Do not treat **Duplicate** or **Save As** as a way to down-save a newer show.
+**File > Duplicate** creates a separate, unsaved show and includes every
+episode, even ones you haven't opened.
 Cloud-provider conflict versions are reported, not automatically merged or
 removed.
 
@@ -68,7 +70,9 @@ On opening a show, WaveWrangler may offer **Restore Unsaved Changes** from a
 local edit checkpoint. Restored changes are still unsaved: inspect them and
 save deliberately. The offer does not mean the saved show was already replaced.
 
-Changes based on an older revision, or a second set of recoverable edits, may
+Saving or discarding one Finder copy does not clear another copy's unsaved
+checkpoint. Changes from an older revision, older checkpoints that couldn't
+be matched to a particular file, or a second set of recoverable edits may
 only be opened with **Open as Separate Copy** so neither version is overwritten.
 Unreadable or newer-format checkpoints remain kept and are reported rather
 than applied. **Discard** is a separate confirmed decision.

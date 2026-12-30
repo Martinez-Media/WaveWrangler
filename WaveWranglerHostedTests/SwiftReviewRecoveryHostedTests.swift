@@ -205,8 +205,8 @@ struct SwiftReviewRecoveryHostedTests {
         let checkpoint = try ShowPackageCoder().encode(candidate, revision: 2)
         let recovery = PersistenceEnvironment.recovery
         try recovery.writeEditCheckpoint(snapshot: checkpoint, base: RevisionFingerprint(of: bytes),
-            schemaVersion: SchemaVersion.show, for: key)
-        try recovery.setAsideEditCheckpoints(for: key)
+            schemaVersion: SchemaVersion.show, for: key, scope: document.checkpointScope)
+        try recovery.setAsideEditCheckpoints(for: key, scope: document.checkpointScope)
         document.refreshEditCheckpointOffer()
         let offered = try #require(document.status.editCheckpointOffer?.candidate?.url)
         let unrelatedKey = DocumentKey.show(ShowID())
@@ -275,8 +275,8 @@ struct SwiftReviewRecoveryHostedTests {
         func offer(_ title: String) throws {
             let candidate = try original.renamingShow(to: title)
             try recovery.writeEditCheckpoint(snapshot: ShowPackageCoder().encode(candidate, revision: 2),
-                base: RevisionFingerprint(of: bytes), schemaVersion: SchemaVersion.show, for: key)
-            try recovery.setAsideEditCheckpoints(for: key)
+                base: RevisionFingerprint(of: bytes), schemaVersion: SchemaVersion.show, for: key, scope: document.checkpointScope)
+            try recovery.setAsideEditCheckpoints(for: key, scope: document.checkpointScope)
             document.refreshEditCheckpointOffer()
         }
         try offer("First")

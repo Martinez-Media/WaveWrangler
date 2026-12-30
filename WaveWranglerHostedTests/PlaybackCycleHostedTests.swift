@@ -9,6 +9,19 @@ import WWMix
 @MainActor
 @Suite("Persistent playback cycles (synthetic only)", .serialized)
 struct PlaybackCycleHostedTests {
+    @Test(arguments: [480_004..<480_010, -480_010 ..< -480_004] as [Range<Int64>])
+    func productionPlaybackPreservesExactEpisodeEndpoints(_ extent: Range<Int64>) throws {
+        let start = Double(extent.lowerBound) / 48_000
+        let end = Double(extent.upperBound) / 48_000
+        #expect(try ProductionPlaybackBounds.frames(in: extent, start: start) == extent)
+        #expect(try ProductionPlaybackBounds.frames(in: extent, start: start, end: end) == extent)
+        #expect(try ProductionPlaybackBounds.frames(in: extent, start: end) == extent)
+        #expect(try ProductionPlaybackBounds.frames(in: extent, start: start - 1, end: end + 1) == extent)
+        #expect(throws: WaveformWindowError.invalidWindow) {
+            try ProductionPlaybackBounds.frames(in: extent, start: start - 1, end: start)
+        }
+    }
+
     @Test func restartCacheRetainsOnlyABoundedRawWorkingSetAndHonorsCancellation() async throws {
         let cache = ProductionPlaybackPCMCache()
         let decodes = Mutex(0)
@@ -148,6 +161,29 @@ struct PlaybackCycleHostedTests {
         await #expect(throws: MixerFailure.incompletePCM) {
             try await cache.window(239_990..<240_010, retaining: nil)
         }
+    }
+
+    @Test func longCyclesRetainTheWrapPointWithinThePCMByteBudget() async throws {
+        let width: Int64 = 48_000
+        let bytes = Int(width) * MemoryLayout<Float>.stride
+        let reference = ChannelReference(sourceID: SourceID(), channel: .unknown)
+        let track = AudioTrackID()
+        let reads = Mutex<[Int64]>([])
+        let cycle: Range<Int64> = 0..<(8 * width)
+        let cache = ProductionCyclePCMCache(bounds: cycle, byteLimit: 6 * bytes) { frames in
+            reads.withLock { $0.append(frames.lowerBound) }
+            let samples = [Float](repeating: Float(frames.lowerBound), count: frames.count)
+            return .init(frames: frames, channels: [reference: samples], audioTracks: [track: [samples, samples]])
+        }
+        for index in 0..<8 {
+            let first = Int64(index) * width
+            _ = try await cache.window(first..<(first + width), retaining: cycle)
+            #expect(await cache.retainedByteCount <= 6 * bytes)
+        }
+        _ = try await cache.window(0..<width, retaining: cycle)
+        #expect(reads.withLock { $0.count } == 8)
+        _ = try await cache.window(width..<(2 * width), retaining: cycle)
+        #expect(reads.withLock { $0.last } == width)
     }
 
     @Test func rawSourceCyclesRetainChannelMetadataAndReuseUngainedTiles() async throws {

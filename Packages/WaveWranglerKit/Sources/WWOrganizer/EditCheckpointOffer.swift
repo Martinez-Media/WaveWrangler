@@ -10,6 +10,8 @@ public enum EditCheckpointOfferState: Sendable, Equatable {
     /// Another session's unsaved changes, while a restore is already in effect in this window: open only as a
     /// separate untitled copy, so a second restore never replaces the first.
     case anotherSession(createdAt: Date)
+    /// An older checkpoint format did not identify which copy of the show owned the edits.
+    case unscoped(createdAt: Date)
     /// Records that can't be used (damaged/unreadable, or written by a newer WaveWrangler). Reported, kept,
     /// never applied.
     case unusable(damaged: Int, newerFormat: Int)
@@ -55,6 +57,12 @@ public struct EditCheckpointOfferPresentation: Sendable, Equatable {
                 + "That way neither set is lost."
             symbolName = "exclamationmark.triangle"
             actions = [.openAsCopy, .discard]
+        case let .unscoped(createdAt):
+            heading = "Unsaved changes from \(formatTime(createdAt))"
+            body = "WaveWrangler kept these changes on this Mac but can't confirm which file they belong to. "
+                + "Open them as a separate untitled copy to review them without replacing this show."
+            symbolName = "exclamationmark.triangle"
+            actions = [.openAsCopy, .discard]
         case let .unusable(damaged, newerFormat):
             heading = "Unsaved changes couldn't be restored"
             let reason = switch (damaged > 0, newerFormat > 0) {
@@ -77,7 +85,8 @@ public struct EditCheckpointOfferPresentation: Sendable, Equatable {
         formatTime: (Date) -> String = SaveStatusPresentation.defaultTime
     ) -> (message: String, informative: String, button: String)? {
         switch (action, state) {
-        case let (.discard, .restore(createdAt)), let (.discard, .olderRevision(createdAt)), let (.discard, .anotherSession(createdAt)):
+        case let (.discard, .restore(createdAt)), let (.discard, .olderRevision(createdAt)),
+             let (.discard, .anotherSession(createdAt)), let (.discard, .unscoped(createdAt)):
             ("Discard unsaved changes from \(formatTime(createdAt))?",
              "These changes were never saved. If you discard them, they can't be restored.",
              "Discard")

@@ -241,8 +241,11 @@ boundary. Follow Playhead pages at the viewport edge; manual panning disables
 follow without changing audio. Stop while playing/preparing preserves position;
 Stop when already stopped returns to Episode Start.
 
-Cycles reuse the running graph and compatible raw PCM; production retains its
-effect history and compensation. Device time remains monotonic while program
+Cycles reuse the running graph and compatible raw PCM; each playback cycle
+cache retains at most 16 MiB and 64 tiles, favoring the beginning of the loop.
+Long loops stream other tiles through the bounded producer. Production retains
+its effect history and compensation, and uses exact episode endpoint frames
+when bounding playback. Device time remains monotonic while program
 position wraps. Live controls remain independent of PCM. Source validation
 continues on cache hits, and explicitly bounded auditions do not inherit a
 global cycle. Loop reuse is not proof of underrun-free behavior under load.

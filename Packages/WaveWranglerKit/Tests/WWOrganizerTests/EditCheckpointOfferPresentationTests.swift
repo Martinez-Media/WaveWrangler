@@ -34,6 +34,14 @@ struct EditCheckpointOfferPresentationTests {
         #expect(EditCheckpointOfferPresentation.confirmation(for: .discard, state: .anotherSession(createdAt: date), formatTime: time) != nil)
     }
 
+    @Test func unscopedEditsExplainWhyTheyOpenOnlyAsACopy() {
+        let state = EditCheckpointOfferState.unscoped(createdAt: date)
+        let p = EditCheckpointOfferPresentation(state, showName: "Show", formatTime: time)
+        #expect(p.body.contains("can't confirm which file"))
+        #expect(p.actions == [.openAsCopy, .discard])
+        #expect(EditCheckpointOfferPresentation.confirmation(for: .discard, state: state, formatTime: time) != nil)
+    }
+
     @Test func unusableRecordsAreReportedNotApplied() {
         let damaged = EditCheckpointOfferPresentation(.unusable(damaged: 1, newerFormat: 0), showName: "Show")
         let newer = EditCheckpointOfferPresentation(.unusable(damaged: 0, newerFormat: 2), showName: "Show")

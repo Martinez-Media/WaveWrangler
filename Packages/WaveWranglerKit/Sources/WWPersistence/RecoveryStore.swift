@@ -1,8 +1,7 @@
 import Foundation
 import WWCore
 
-/// Stable key for a document's device-local recovery records. Derived from logical identity, never from a
-/// path, so checkpoints survive moving or renaming the document on this Mac.
+/// Logical identity of a document's device-local recovery records. Unpublished edits also have an owner scope.
 public struct DocumentKey: Sendable, Hashable, Codable, CustomStringConvertible {
     public let rawValue: String
 
@@ -21,6 +20,44 @@ public struct RecoveryCheckpoint: Sendable, Equatable {
     public let key: DocumentKey
     public let url: URL
     public let fingerprint: RevisionFingerprint
+}
+
+/// Device-local owner for unpublished edits. Finder copies share a ShowID, not an edit checkpoint.
+public struct EditCheckpointScope: Sendable, Hashable {
+    fileprivate let pathToken: String
+    private let fileToken: String?
+    fileprivate var token: String { fileToken.map { "\(pathToken).\($0)" } ?? pathToken }
+
+    public init(location: URL) {
+        // Use a fresh URL so Foundation cannot return metadata cached before a safe-save replacement.
+        let url = URL(fileURLWithPath: location.standardizedFileURL.resolvingSymlinksInPath().path)
+        pathToken = RevisionFingerprint.digest(Data(url.path.utf8))
+        if let values = try? url.resourceValues(forKeys: [.volumeUUIDStringKey, .fileIdentifierKey, .creationDateKey]),
+           let volume = values.volumeUUIDString, let file = values.fileIdentifier, file != 0,
+           let birth = values.creationDate {
+            fileToken = RevisionFingerprint.digest(Data("\(volume):\(file):\(birth.timeIntervalSinceReferenceDate)".utf8))
+        } else {
+            fileToken = nil
+        }
+    }
+
+    /// Untitled copies already have their own logical ShowID, including when AppKit reopens an autosave.
+    public static let untitled = Self(pathToken: "untitled", fileToken: nil)
+
+    private init(pathToken: String, fileToken: String?) {
+        self.pathToken = pathToken
+        self.fileToken = fileToken
+    }
+
+    fileprivate func owns(_ stored: String) -> Bool {
+        if token == stored { return true }
+        guard let fileToken else { return false }
+        return stored.split(separator: ".", maxSplits: 1).dropFirst().first == fileToken[...]
+    }
+
+    fileprivate func canOffer(_ stored: String) -> Bool {
+        owns(stored) || stored.split(separator: ".", maxSplits: 1).first == pathToken[...]
+    }
 }
 
 /// Device-local recovery records inside the app container (C2 placement decision):
@@ -186,9 +223,11 @@ public struct RecoveryStore: Sendable {
         base: RevisionFingerprint?,
         schemaVersion: Int,
         for key: DocumentKey,
-        at date: Date = Date()
+        at date: Date = Date(),
+        scope: EditCheckpointScope? = nil
     ) throws -> EditCheckpointRecord {
-        let existing = editCheckpointFiles(for: key)
+        let directory = activeEditCheckpointDirectory(for: key, scoped: scope != nil)
+        let existing = try activeEditCheckpoints(for: key, scope: scope)
         let sequence = (existing.compactMap { Self.sequence(of: $0) }.max() ?? 0) + 1
         // Whole milliseconds, so the record round-trips exactly through its canonical timestamp.
         let date = Date(timeIntervalSince1970: TimeInterval(Int64((date.timeIntervalSince1970 * 1000).rounded())) / 1000)
@@ -199,7 +238,8 @@ public struct RecoveryStore: Sendable {
             payloadChecksum: EnvelopeHeaderInfo.peek(snapshot)?.checksum ?? "", snapshot: snapshot
         )
         let bytes = try record.encoded()
-        let url = folder("edit-checkpoints", key).appending(path: String(format: "%010d", sequence) + ".wwedit")
+        let name = Self.editCheckpointPrefix(owner: scope?.token) + String(format: "%010d", sequence) + ".wwedit"
+        let url = directory.appending(path: name)
         let staged = try stage(bytes)
         guard try ops.read(staged) == bytes, (try? EditCheckpointRecord.decode(bytes)) == record else {
             throw CocoaError(.fileWriteUnknown)
@@ -214,26 +254,48 @@ public struct RecoveryStore: Sendable {
     }
 
     /// Edit-checkpoint records for `key`, newest first. Unreadable records are reported, not deleted.
-    public func editCheckpoints(for key: DocumentKey) -> [Result<EditCheckpointRecord, EditCheckpointRecord.ReadError>] {
-        editCheckpointFiles(for: key).map { url in
+    public func editCheckpoints(for key: DocumentKey, scope: EditCheckpointScope? = nil) -> [Result<EditCheckpointRecord, EditCheckpointRecord.ReadError>] {
+        ((try? activeEditCheckpoints(for: key, scope: scope)) ?? []).map { url in
             guard let data = try? ops.read(url) else { return .failure(.unreadable(url)) }
             do { return .success(try EditCheckpointRecord.decode(data)) } catch { return .failure(.damaged(url)) }
         }
     }
 
-    public func latestEditCheckpoint(for key: DocumentKey) -> EditCheckpointRecord? {
-        for result in editCheckpoints(for: key) { if case let .success(record) = result { return record } }
+    public func latestEditCheckpoint(for key: DocumentKey, scope: EditCheckpointScope? = nil) -> EditCheckpointRecord? {
+        for result in editCheckpoints(for: key, scope: scope) { if case let .success(record) = result { return record } }
         return nil
     }
 
     /// Deletes edit checkpoints once a verified publication contains all their edits, or after an explicit
     /// Don't Save/Discard.
-    public func discardEditCheckpoints(for key: DocumentKey) throws {
-        for url in editCheckpointFiles(for: key) { try ops.remove(url) }
+    public func discardEditCheckpoints(for key: DocumentKey, scope: EditCheckpointScope? = nil) throws {
+        for url in try activeEditCheckpoints(for: key, scope: scope) {
+            try ops.remove(url)
+        }
     }
 
-    private func editCheckpointFiles(for key: DocumentKey) -> [URL] {
-        ((try? records(in: folder("edit-checkpoints", key), extension: "wwedit")) ?? [])
+    private func activeEditCheckpoints(for key: DocumentKey, scope: EditCheckpointScope?) throws -> [URL] {
+        try records(in: activeEditCheckpointDirectory(for: key, scoped: scope != nil), extension: "wwedit")
+            .filter { scope == nil || Self.editCheckpointOwner(of: $0) == scope?.token }
+    }
+
+    // Older builds and the headless probe must not enumerate or prune scoped native records.
+    private func activeEditCheckpointDirectory(for key: DocumentKey, scoped: Bool) -> URL {
+        folder(scoped ? "edit-checkpoints-scoped" : "edit-checkpoints", key)
+    }
+
+    private func offeredEditCheckpointDirectory(for key: DocumentKey, scoped: Bool) -> URL {
+        folder(scoped ? "edit-checkpoints-scoped-offered" : "edit-checkpoints-offered", key)
+    }
+
+    private static func editCheckpointPrefix(owner: String?) -> String {
+        owner.map { "scope-\($0)_" } ?? ""
+    }
+
+    private static func editCheckpointOwner(of url: URL) -> String? {
+        let name = url.lastPathComponent
+        guard name.hasPrefix("scope-"), let separator = name.firstIndex(of: "_") else { return nil }
+        return String(name[name.index(name.startIndex, offsetBy: "scope-".count)..<separator])
     }
 
     // MARK: Offered edit checkpoints (C2b recovery presentation)
@@ -241,39 +303,54 @@ public struct RecoveryStore: Sendable {
     /// Moves this document's edit-checkpoint records (valid or not) aside when the document is opened, so that
     /// an unresolved "Restore unsaved changes" offer survives later saves, new checkpoints and Don't Save.
     /// Each move is a same-volume rename; an existing name is never overwritten.
-    public func setAsideEditCheckpoints(for key: DocumentKey) throws {
-        let files = editCheckpointFiles(for: key)
+    public func setAsideEditCheckpoints(for key: DocumentKey, scope: EditCheckpointScope? = nil) throws {
+        let files = try records(in: activeEditCheckpointDirectory(for: key, scoped: scope != nil), extension: "wwedit").filter { url in
+            guard let scope else { return true }
+            return Self.editCheckpointOwner(of: url).map(scope.canOffer) == true
+        }
         guard !files.isEmpty else { return }
-        let held = folder("edit-checkpoints-offered", key)
+        let held = offeredEditCheckpointDirectory(for: key, scoped: scope != nil)
         try ops.createDirectory(held)
         for url in files {
-            let name = "\(Int64((Date().timeIntervalSince1970 * 1000).rounded()))-\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString.prefix(8)).wwedit"
+            let prefix = Self.editCheckpointPrefix(owner: Self.editCheckpointOwner(of: url))
+            let sequence = url.deletingPathExtension().lastPathComponent.dropFirst(prefix.count)
+            let name = "\(prefix)\(Int64((Date().timeIntervalSince1970 * 1000).rounded()))-\(sequence)-\(UUID().uuidString.prefix(8)).wwedit"
             try ops.moveNew(url, to: held.appending(path: name))
         }
     }
 
     /// Records set aside by `setAsideEditCheckpoints(for:)`, each with its location. Unreadable or damaged
     /// records are reported, never deleted here.
-    public func offeredEditCheckpoints(for key: DocumentKey) -> [StoredEditCheckpoint] {
-        ((try? records(in: folder("edit-checkpoints-offered", key), extension: "wwedit")) ?? []).map { url in
-            guard let data = try? ops.read(url) else { return StoredEditCheckpoint(url: url, record: .failure(.unreadable(url))) }
-            do { return StoredEditCheckpoint(url: url, record: .success(try EditCheckpointRecord.decode(data))) } catch {
-                return StoredEditCheckpoint(url: url, record: .failure(.damaged(url)))
-            }
+    public func offeredEditCheckpoints(for key: DocumentKey, scope: EditCheckpointScope? = nil) -> [StoredEditCheckpoint] {
+        let legacy = (try? records(in: offeredEditCheckpointDirectory(for: key, scoped: false), extension: "wwedit")) ?? []
+        let unscoped = legacy.map { readOfferedEditCheckpoint(at: $0, allowsRestore: scope == nil) }
+        guard let scope else { return unscoped }
+        let scoped = (try? records(in: offeredEditCheckpointDirectory(for: key, scoped: true), extension: "wwedit")) ?? []
+        return unscoped + scoped.compactMap { url in
+            guard let owner = Self.editCheckpointOwner(of: url), scope.canOffer(owner) else { return nil }
+            return readOfferedEditCheckpoint(at: url, allowsRestore: scope.owns(owner))
         }
+    }
+
+    private func readOfferedEditCheckpoint(at url: URL, allowsRestore: Bool) -> StoredEditCheckpoint {
+        guard let data = try? ops.read(url) else { return StoredEditCheckpoint(url: url, record: .failure(.unreadable(url))) }
+        do {
+            return StoredEditCheckpoint(url: url, record: .success(try EditCheckpointRecord.decode(data)), allowsRestore: allowsRestore)
+        } catch { return StoredEditCheckpoint(url: url, record: .failure(.damaged(url))) }
     }
 
     /// Deletes the given offered records only (after an explicit, confirmed Discard, a verified publication
     /// that contains a restored record, or Don't Save after a restore). Never deletes records it wasn't given.
     public func discardOfferedEditCheckpoints(_ urls: [URL], for key: DocumentKey) throws {
-        let held = folder("edit-checkpoints-offered", key).standardizedFileURL.path
-        for url in urls where url.standardizedFileURL.deletingLastPathComponent().path == held && ops.exists(url) {
+        let held = [false, true].map { offeredEditCheckpointDirectory(for: key, scoped: $0).standardizedFileURL.path }
+        for url in urls where held.contains(url.standardizedFileURL.deletingLastPathComponent().path) && ops.exists(url) {
             try ops.remove(url)
         }
     }
 
     private static func sequence(of url: URL) -> Int? {
-        Int(url.deletingPathExtension().lastPathComponent)
+        let prefix = editCheckpointPrefix(owner: editCheckpointOwner(of: url))
+        return Int(url.deletingPathExtension().lastPathComponent.dropFirst(prefix.count))
     }
 
     // MARK: - Pending library edits journal (Design L2/L3)

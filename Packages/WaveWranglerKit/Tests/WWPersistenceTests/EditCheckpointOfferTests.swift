@@ -9,10 +9,68 @@ import WWCore
 struct EditCheckpointOfferTests {
     let coder = JSONEnvelopeCoder<ShowDocumentModel>.fixture
 
-    func assess(_ rig: Rig, _ key: DocumentKey, _ model: ShowDocumentModel, onDisk: RevisionFingerprint?) -> EditCheckpointOffer<ShowDocumentModel> {
+    func assess(_ rig: Rig, _ key: DocumentKey, _ model: ShowDocumentModel, onDisk: RevisionFingerprint?,
+                scope: EditCheckpointScope? = nil) -> EditCheckpointOffer<ShowDocumentModel> {
         let showID = model.show.id
-        return EditCheckpointOffer.assess(rig.recovery.offeredEditCheckpoints(for: key), documentID: key.rawValue, onDisk: onDisk,
+        return EditCheckpointOffer.assess(rig.recovery.offeredEditCheckpoints(for: key, scope: scope), documentID: key.rawValue, onDisk: onDisk,
                                           coder: coder, belongsToDocument: { $0.show.id == showID })
+    }
+
+    @Test func finderCopiesWithIdenticalBasesDoNotPruneOrOfferEachOthersCheckpoints() throws {
+        let rig = Rig()
+        let model = Fixtures.show(seed: 846)
+        let originalURL = rig.url()
+        let (current, base) = try rig.seedTwoRevisions(model, at: originalURL)
+        let original = EditCheckpointScope(location: originalURL)
+        let copyURL = originalURL.deletingLastPathComponent().appending(path: "Finder copy.wwshow")
+        try FileManager.default.copyItem(at: originalURL, to: copyURL)
+        let copy = EditCheckpointScope(location: copyURL)
+        let key = DocumentKey.show(model.show.id)
+        let originalDraft = try current.renamingShow(to: "Original unsaved edits")
+        let copyDraft = try current.renamingShow(to: "Copy unsaved edits")
+        let originalRecord = try rig.recovery.writeEditCheckpoint(snapshot: coder.encode(originalDraft, revision: 3),
+            base: base, schemaVersion: 1, for: key, scope: original)
+        try rig.recovery.writeEditCheckpoint(snapshot: coder.encode(copyDraft, revision: 3),
+            base: base, schemaVersion: 1, for: key, scope: copy)
+        try rig.recovery.discardEditCheckpoints(for: key, scope: copy)
+        #expect(rig.recovery.latestEditCheckpoint(for: key, scope: original) == originalRecord)
+
+        let movedURL = originalURL.deletingLastPathComponent().appending(path: "Renamed show.wwshow")
+        try FileManager.default.moveItem(at: originalURL, to: movedURL)
+        let moved = EditCheckpointScope(location: movedURL)
+        try rig.recovery.setAsideEditCheckpoints(for: key, scope: moved)
+        let offer = assess(rig, key, model, onDisk: base, scope: moved)
+        #expect(offer.candidate?.payload == originalDraft)
+        #expect(offer.candidateMode(restoreInEffect: false) == .restore)
+        #expect(assess(rig, key, model, onDisk: base, scope: copy).isEmpty)
+
+        try rig.recovery.writeEditCheckpoint(snapshot: coder.encode(copyDraft, revision: 3), base: base, schemaVersion: 1, for: key)
+        try rig.recovery.discardEditCheckpoints(for: key, scope: copy)
+        try rig.recovery.setAsideEditCheckpoints(for: key)
+        let legacy = assess(rig, key, model, onDisk: base, scope: copy)
+        #expect(legacy.candidate?.payload == copyDraft)
+        #expect(legacy.candidateMode(restoreInEffect: false) == .copyOnlyUnscoped)
+        #expect(legacy.reassessed(against: base).candidateMode(restoreInEffect: false) == .copyOnlyUnscoped)
+    }
+
+    @Test func replacingAFileKeepsItsOldEditsAvailableWithoutClaimingOwnership() throws {
+        let rig = Rig()
+        let model = Fixtures.show(seed: 847)
+        let url = rig.url()
+        let (current, base) = try rig.seedTwoRevisions(model, at: url)
+        let key = DocumentKey.show(model.show.id)
+        let draft = try current.renamingShow(to: "Unsaved before replacement")
+        try rig.recovery.writeEditCheckpoint(snapshot: coder.encode(draft, revision: 3),
+            base: base, schemaVersion: 1, for: key, scope: .init(location: url))
+        let newFile = url.deletingLastPathComponent().appending(path: "Replacement.wwshow")
+        try FileManager.default.copyItem(at: url, to: newFile)
+        try LocalFileOperations().replace(url, withStaged: newFile)
+        let newScope = EditCheckpointScope(location: url)
+        try rig.recovery.discardEditCheckpoints(for: key, scope: newScope)
+        try rig.recovery.setAsideEditCheckpoints(for: key, scope: newScope)
+        let offer = assess(rig, key, model, onDisk: base, scope: newScope)
+        #expect(offer.candidate?.payload == draft)
+        #expect(offer.candidateMode(restoreInEffect: false) == .copyOnlyUnscoped)
     }
 
     @Test func offerSurvivesLaterSavesAndCheckpointsUntilResolved() throws {

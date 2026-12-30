@@ -85,6 +85,50 @@ struct LazyCatalogHostedTests {
         #expect(matches)
     }
 
+    @Test func duplicateSavesEveryEpisodeWithoutSharingResidency() async throws {
+        let (document, root, original) = try fixture(nativeOpen: true)
+        defer { do { try finish(document, root: root) } catch { Issue.record(error) } }
+        let originalURL = try #require(document.fileURL)
+        let originalBytes = try LocalFileOperations().read(originalURL)
+        try #require(document.store.residentModel.episodes.isEmpty)
+        let copy = try #require(try document.duplicate() as? ShowDocument)
+        defer { copy.updateChangeCount(.changeCleared); copy.close() }
+        try #require(copy.fileURL == nil)
+        let newID = copy.store.header.show.id
+        let originalID = document.store.header.show.id
+        #expect(newID != originalID)
+        let copyURL = root.appending(path: "Duplicate.wwshow")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            copy.save(to: copyURL, ofType: DocumentTypes.show, for: .saveAsOperation) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+        let reopened = try ShowCatalogCoder().decode(LocalFileOperations().read(copyURL)).payload.materializedModel()
+        let matches = reopened == original.duplicatedAsNewShow(id: newID)
+        #expect(matches)
+        #expect(try LocalFileOperations().read(originalURL) == originalBytes)
+        let originalStillUnloaded = document.store.residentModel.episodes.isEmpty
+        #expect(originalStillUnloaded)
+    }
+
+    @Test func locatingAnotherShowDoesNotLeaveItOpen() async throws {
+        let (document, root, _) = try fixture(nativeOpen: true)
+        let url = try #require(document.fileURL)
+        let wrongID = ShowID()
+        defer { do { try FileManager.default.removeItem(at: root) } catch { Issue.record(error) } }
+        await #expect(throws: LibraryBackendError.differentShow) {
+            _ = try await openMatchingLibraryShow(at: url, id: wrongID, display: true)
+        }
+        #expect(NSDocumentController.shared.document(for: url) === document)
+        #expect(document.windowControllers.isEmpty)
+        document.close()
+        await #expect(throws: LibraryBackendError.differentShow) {
+            _ = try await openMatchingLibraryShow(at: url, id: wrongID, display: true)
+        }
+        #expect(NSDocumentController.shared.document(for: url) == nil)
+    }
+
     @Test func metadataOnlyPackageChangesAllowRepeatedVerifiedSaves() async throws {
         let (document, root, _) = try fixture(nativeOpen: true)
         defer { do { try finish(document, root: root) } catch { Issue.record(error) } }
@@ -332,8 +376,8 @@ struct LazyCatalogHostedTests {
             candidate, revision: document.revision + 1, publicationID: UUID()).data
         try PersistenceEnvironment.recovery.writeEditCheckpoint(
             snapshot: snapshot, base: RevisionFingerprint(of: LocalFileOperations().read(url)),
-            schemaVersion: candidate.schemaVersion, for: document.documentKey)
-        try PersistenceEnvironment.recovery.setAsideEditCheckpoints(for: document.documentKey)
+            schemaVersion: candidate.schemaVersion, for: document.documentKey, scope: document.checkpointScope)
+        try PersistenceEnvironment.recovery.setAsideEditCheckpoints(for: document.documentKey, scope: document.checkpointScope)
         document.refreshEditCheckpointOffer()
         let offered = try #require(document.status.editCheckpointOffer?.candidate?.url)
         defer {

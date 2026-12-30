@@ -28,6 +28,7 @@ private final class ShowSaveSnapshot: Sendable {
         var candidate: EncodedDocument?
         var catalog: ShowCatalog?
         var receipt: PublicationReceipt?
+        var checkpointScope: EditCheckpointScope?
         var candidateIsOnDisk = false
     }
 
@@ -40,13 +41,14 @@ private final class ShowSaveSnapshot: Sendable {
     let retainPrior: Bool
     let allowsInteraction: Bool
     let originalURL: URL?
+    let checkpointScope: EditCheckpointScope
     let recovery: RecoveryStore
     let hooks: any PublicationHooks
     let beforeEncoding: (@Sendable () -> Void)?
     let result = Mutex(Result())
 
     init(draft: ShowCatalogDraft, identity: UUID, revision: Int, key: DocumentKey, target: PublicationTarget,
-         retainPrior: Bool, allowsInteraction: Bool, originalURL: URL?, recovery: RecoveryStore,
+         retainPrior: Bool, allowsInteraction: Bool, originalURL: URL?, checkpointScope: EditCheckpointScope, recovery: RecoveryStore,
          hooks: any PublicationHooks, beforeEncoding: (@Sendable () -> Void)?) {
         self.draft = draft
         self.identity = identity
@@ -56,6 +58,7 @@ private final class ShowSaveSnapshot: Sendable {
         self.retainPrior = retainPrior
         self.allowsInteraction = allowsInteraction
         self.originalURL = originalURL
+        self.checkpointScope = checkpointScope
         self.recovery = recovery
         self.hooks = hooks
         self.beforeEncoding = beforeEncoding
@@ -114,6 +117,7 @@ final class ShowDocument: NSDocument {
     /// Exact identity of the bytes this document last read or verified: the expected base for in-place saves.
     private var onDiskBase: RevisionFingerprint?
     private var nativeSaveBaseURL: URL?
+    private(set) var checkpointScope: EditCheckpointScope = .untitled
     /// Only immutable inputs and synchronized results cross AppKit's writing-thread boundary.
     nonisolated private let writingSnapshot = Mutex<ShowSaveSnapshot?>(nil)
     private var saveChangeCount: (token: Any, operation: NSDocument.SaveOperationType)?
@@ -374,8 +378,10 @@ final class ShowDocument: NSDocument {
             #if DEBUG
             Self.debugBeforeRead?(url)
             #endif
-            try load(data, url: url)
+            let scope = EditCheckpointScope(location: url)
+            try load(data, url: url, checkpointScope: scope)
             nativeSaveBaseURL = url.standardizedFileURL
+            checkpointScope = scope
         }
         if ShowPackage.isSnapshot(data) {
             try packageWrapper.withLock { $0 = try ShowPackage.fileWrapper(for: data) }
@@ -385,12 +391,13 @@ final class ShowDocument: NSDocument {
     }
     override func read(from data: Data, ofType typeName: String) throws {
         try MainActor.assumeIsolated {
-            try load(data, url: nil)
+            try load(data, url: nil, checkpointScope: .untitled)
             nativeSaveBaseURL = nil
+            checkpointScope = .untitled
         }
     }
 
-    private func load(_ data: Data, url: URL?) throws {
+    private func load(_ data: Data, url: URL?, checkpointScope: EditCheckpointScope) throws {
         _ = try ShowPackage.storageVersion(of: data)
         if RevisionFingerprint(of: data).schemaVersion.map({ $0 < SchemaVersion.show }) == true {
             let decoded: DecodedDocument<ShowDocumentModel>
@@ -426,7 +433,7 @@ final class ShowDocument: NSDocument {
                 publication = document.publication
                 onDiskBase = fingerprint
                 status.set(.clean(revision: document.revision))
-                try recovery.setAsideEditCheckpoints(for: .show(document.payload.header.show.id))
+                setAsideEditCheckpoints(scope: checkpointScope)
                 scheduleAfterFirstFrame()
                 return
             case let .refusedNewerFormat(found, supported, _):
@@ -458,9 +465,8 @@ final class ShowDocument: NSDocument {
                 scheduleAfterFirstFrame()
                 return
             }
-            // C2b: set this show's edit checkpoints aside as an offer now (synchronously, before any save or new
-            // checkpoint could remove them) so nothing can be lost before the user decides.
-            try? recovery.setAsideEditCheckpoints(for: .show(document.payload.show.id))
+            // Queue before any new checkpoint or save cleanup can remove the prior session's records.
+            setAsideEditCheckpoints(scope: checkpointScope)
             // Evidence-only and presentation work runs after the window's first frame (SCALE-001 cold open):
             // the provider-version inspection and the C2b offer scan. Nothing is decided from them before that:
             // the offer's actions re-check against disk, and a save never depends on either.
@@ -671,7 +677,7 @@ final class ShowDocument: NSDocument {
         let snapshot = ShowSaveSnapshot(
             draft: state.captured(archiveOwner: verifiedCatalog), identity: state.identity,
             revision: revision, key: .show(state.header.show.id), target: target,
-            retainPrior: inPlace, allowsInteraction: allowsInteraction, originalURL: fileURL, recovery: recovery,
+            retainPrior: inPlace, allowsInteraction: allowsInteraction, originalURL: fileURL, checkpointScope: checkpointScope, recovery: recovery,
             hooks: hooks, beforeEncoding: beforeEncoding)
         writingSnapshot.withLock { $0 = snapshot }
         return snapshot
@@ -707,7 +713,7 @@ final class ShowDocument: NSDocument {
 
     /// Only these operations make the written file *this* document's on-disk revision. Save To (export) and
     /// autosave-elsewhere copies never become the base for later in-place saves.
-    static func adoptsPublication(_ operation: NSDocument.SaveOperationType) -> Bool {
+    nonisolated static func adoptsPublication(_ operation: NSDocument.SaveOperationType) -> Bool {
         switch operation {
         case .saveOperation, .saveAsOperation, .autosaveInPlaceOperation: true
         case .saveToOperation, .autosaveElsewhereOperation, .autosaveAsOperation: false
@@ -732,6 +738,7 @@ final class ShowDocument: NSDocument {
             publication = receipt.publication
             onDiskBase = receipt.fingerprint
             nativeSaveBaseURL = receipt.url.standardizedFileURL
+            if let scope = result.checkpointScope { checkpointScope = scope }
             if let catalog = result.catalog {
                 adoptVerifiedCatalog(catalog, captured: candidateRevision)
                 store.adoptArchives(catalog, captured: candidateRevision)
@@ -750,9 +757,9 @@ final class ShowDocument: NSDocument {
             #if DEBUG
             if isAutosaveInPlace { traceEditedState("finishSave autosaveInPlace") }
             #endif
-            if !isDocumentEdited {
+            if !isDocumentEdited, store.catalogIdentity == snapshot.identity {
                 scheduler?.cancelPending()
-                discardEditCheckpointsInBackground(for: documentKey)
+                discardEditCheckpointsInBackground(for: snapshot.key, scope: snapshot.checkpointScope)
             }
             resolveOfferRecordsAfterVerifiedSave(
                 restoredAtSaveStart: restoredAtSaveStart, publishedEqualsCurrent: store.catalogIdentity == snapshot.identity
@@ -884,7 +891,7 @@ final class ShowDocument: NSDocument {
                 // (whose changes the copy now holds) don't carry over.
                 self.store.replacePublishedRevision(copy)
                 self.undoManager?.removeAllActions()
-                self.discardEditCheckpointsInBackground(for: originalKey)
+                self.discardEditCheckpointsInBackground(for: originalKey, scope: snapshot.checkpointScope)
                 self.status.setCopyNotice(Self.copyMessage(copyName: name, folder: url.deletingLastPathComponent().lastPathComponent,
                                                            originalFolder: request.originalFolder))
             }
@@ -1000,11 +1007,13 @@ final class ShowDocument: NSDocument {
         let opener = DocumentOpener(coder: coder, coordination: AlreadyCoordinated(), recovery: recovery)
         guard case let .editable(document, fingerprint) = opener.outcome(for: data, url: url) else { return false }
         let captured = uncertainRevision
+        let checkpointScope = self.checkpointScope
         uncertainCandidate = nil
         uncertainRevision = nil
         publication = document.publication
         onDiskBase = fingerprint
         nativeSaveBaseURL = url.standardizedFileURL
+        self.checkpointScope = EditCheckpointScope(location: url)
         adoptVerifiedCatalog(document.payload, captured: captured)
         if let captured { store.adoptArchives(document.payload, captured: captured) }
         AlignmentRuntimeProvider.reconcileActive(for: self)
@@ -1012,7 +1021,7 @@ final class ShowDocument: NSDocument {
         if store.catalogIdentity == captured?.identity {
             updateChangeCount(.changeCleared)
             scheduler?.cancelPending()
-            discardEditCheckpointsInBackground(for: documentKey)
+            discardEditCheckpointsInBackground(for: documentKey, scope: checkpointScope)
             status.set(.saved(revision: document.revision, at: Date()))
         } else {
             // Edits made since that save are still unsaved: publish them normally against the adopted base.
@@ -1048,7 +1057,8 @@ final class ShowDocument: NSDocument {
                         try super.writeSafely(to: url, ofType: typeName, for: saveOperation)
                     },
                     followUp: .none)
-                snapshot.result.withLock { $0.receipt = receipt }
+                let scope = Self.adoptsPublication(saveOperation) ? EditCheckpointScope(location: url) : nil
+                snapshot.result.withLock { $0.receipt = receipt; $0.checkpointScope = scope }
             } catch {
                 if let candidate = snapshot.result.withLock({ $0.candidate }),
                    (try? LocalFileOperations().read(url)) == candidate.data {
@@ -1137,6 +1147,13 @@ final class ShowDocument: NSDocument {
         } else {
             super.updateChangeCount(change)
         }
+        if change == .changeReadOtherContents, fileURL == nil {
+            // AppKit read from its temporary autosave location; that file is not the untitled show's base.
+            nativeSaveBaseURL = nil
+            onDiskBase = nil
+            checkpointScope = .untitled
+            setAsideEditCheckpoints(scope: .untitled)
+        }
         #if DEBUG
         if change == .changeDone || change == .changeUndone || change == .changeRedone { traceEditedState("updateChangeCount \(change.rawValue)") }
         #endif
@@ -1179,12 +1196,28 @@ final class ShowDocument: NSDocument {
 
     // MARK: - C2b edit checkpoints
 
+    private func setAsideEditCheckpoints(scope: EditCheckpointScope) {
+        let recovery = recovery, key = documentKey
+        ShowPersistenceLane.enqueue { [weak self] in
+            do {
+                try recovery.setAsideEditCheckpoints(for: key, scope: scope)
+                // Old records have no owner. Preserve them as separate-copy offers, never as active edits.
+                try recovery.setAsideEditCheckpoints(for: key)
+            } catch {
+                Task { @MainActor [weak self] in self?.presentError(error) }
+            }
+        }
+    }
+
     private func writeEditCheckpoint() {
         guard gate.isEnabled, hasUnsavedModelChanges, !persistenceClosed else { return }
-        guard !checkpointInFlight else { scheduler?.reschedulePending(); return }
+        guard !checkpointInFlight, writingSnapshot.withLock({ $0 == nil }) else {
+            scheduler?.reschedulePending()
+            return
+        }
         checkpointInFlight = true
         let draft = store.captureCatalog(), generation = store.modelGeneration
-        let revision = revision + 1, base = onDiskBase, key = documentKey, recovery = recovery, gate = gate
+        let revision = revision + 1, base = onDiskBase, key = documentKey, scope = checkpointScope, recovery = recovery, gate = gate
         var beforeEncoding: (@Sendable () -> Void)?
         #if DEBUG
         beforeEncoding = Self.debugBeforeCheckpointEncoding
@@ -1197,7 +1230,7 @@ final class ShowDocument: NSDocument {
                 let coder = ShowCatalogCoder()
                 let snapshot = try coder.encode(draft.resolved(), revision: revision)
                 return try recovery.writeEditCheckpoint(
-                    snapshot: snapshot, base: base, schemaVersion: coder.format.currentSchemaVersion, for: key
+                    snapshot: snapshot, base: base, schemaVersion: coder.format.currentSchemaVersion, for: key, scope: scope
                 ).createdAt
             }
             Task { @MainActor [weak self] in
@@ -1206,7 +1239,7 @@ final class ShowDocument: NSDocument {
                 guard !self.persistenceClosed else { return }
                 switch result {
                 case let .success(date):
-                    guard self.store.modelGeneration == generation, self.onDiskBase == base,
+                    guard self.store.modelGeneration == generation, self.onDiskBase == base, self.checkpointScope == scope,
                           self.gate.isEnabled, self.hasUnsavedModelChanges,
                           !self.status.saveStatus.state.isAutomaticallyRetryable, let date else { return }
                     self.status.set(.recoveryCheckpoint(at: date))
@@ -1217,10 +1250,10 @@ final class ShowDocument: NSDocument {
         }
     }
 
-    private func discardEditCheckpointsInBackground(for key: DocumentKey) {
+    private func discardEditCheckpointsInBackground(for key: DocumentKey, scope: EditCheckpointScope) {
         let recovery = recovery
         ShowPersistenceLane.enqueue { [weak self] in
-            do { try recovery.discardEditCheckpoints(for: key) }
+            do { try recovery.discardEditCheckpoints(for: key, scope: scope) }
             catch { Task { @MainActor [weak self] in self?.presentError(error) } }
         }
     }
@@ -1234,16 +1267,16 @@ final class ShowDocument: NSDocument {
     }
 
     private func refreshEditCheckpointOfferInBackground() {
-        let recovery = recovery, key = documentKey, base = onDiskBase
+        let recovery = recovery, key = documentKey, base = onDiskBase, scope = checkpointScope
         let excluded = restoredOfferURLs.union(setAsideOfferURLs)
         ShowPersistenceLane.enqueue { [weak self] in
             let offer = EditCheckpointOffer.assess(
-                recovery.offeredEditCheckpoints(for: key), documentID: key.rawValue, onDisk: base,
+                recovery.offeredEditCheckpoints(for: key, scope: scope), documentID: key.rawValue, onDisk: base,
                 coder: ShowPackageCoder(),
                 belongsToDocument: { .show($0.show.id) == key }
             ).excluding(excluded)
             Task { @MainActor [weak self] in
-                guard let self, !self.persistenceClosed, self.documentKey == key, self.onDiskBase == base,
+                guard let self, !self.persistenceClosed, self.documentKey == key, self.onDiskBase == base, self.checkpointScope == scope,
                       self.restoredOfferURLs.union(self.setAsideOfferURLs) == excluded else { return }
                 self.status.setEditCheckpointOffer(offer.isEmpty ? nil : offer)
             }
@@ -1256,7 +1289,7 @@ final class ShowDocument: NSDocument {
     func refreshEditCheckpointOffer() {
         let showID = store.residentModel.show.id
         let offer = EditCheckpointOffer.assess(
-            recovery.offeredEditCheckpoints(for: documentKey),
+            recovery.offeredEditCheckpoints(for: documentKey, scope: checkpointScope),
             documentID: documentKey.rawValue, onDisk: onDiskBase, coder: ShowPackageCoder(),
             belongsToDocument: { $0.show.id == showID }
         ).excluding(restoredOfferURLs.union(setAsideOfferURLs))
@@ -1387,13 +1420,13 @@ final class ShowDocument: NSDocument {
         guard !exportInterface.isRunning else { exportInterface.explainCloseBlock(); return }
         exportInterface.dismiss()
         let discard = isDocumentEdited
-        let recovery = recovery, key = documentKey, restored = Array(restoredOfferURLs)
+        let recovery = recovery, key = documentKey, scope = checkpointScope, restored = Array(restoredOfferURLs)
         persistenceClosed = true
         do {
             // Close must finish queued recovery work before termination can leave it behind.
             try ShowPersistenceLane.finishRecovery {
                 if discard {
-                    try recovery.discardEditCheckpoints(for: key)
+                    try recovery.discardEditCheckpoints(for: key, scope: scope)
                     if !restored.isEmpty {
                         try recovery.discardOfferedEditCheckpoints(restored, for: key)
                     }
@@ -1476,7 +1509,7 @@ final class ShowDocument: NSDocument {
         afterFirstFrameScheduled = false
         OpenSignposts.measure("document.deferred") {
             if let url = fileURL { status.setProviderConflicts(ProviderConflictReport.inspect(url)) }
-            if !isAwaitingFormatUpdate { refreshEditCheckpointOffer() }
+            if !isAwaitingFormatUpdate { refreshEditCheckpointOfferInBackground() }
         }
         presentFormatUpdatePromptIfNeeded()
     }
@@ -1563,13 +1596,14 @@ final class ShowDocument: NSDocument {
             publication = adopted.document.publication
             onDiskBase = adopted.fingerprint
             nativeSaveBaseURL = url.standardizedFileURL
+            checkpointScope = EditCheckpointScope(location: url)
             fileType = DocumentTypes.show
             fileModificationDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             formatUpdateOriginal = nil
             status.setFormatUpdate(nil)
             status.set(.saved(revision: adopted.document.revision, at: Date()))
-            try? recovery.setAsideEditCheckpoints(for: documentKey)
-            refreshEditCheckpointOffer()
+            setAsideEditCheckpoints(scope: checkpointScope)
+            refreshEditCheckpointOfferInBackground()
             acknowledgeToLibrary(adopted.document.publication)
         case let .unchanged(detail):
             status.setFormatUpdate(.failed(detail: detail))
@@ -1607,14 +1641,39 @@ final class ShowDocument: NSDocument {
 
     /// Duplicate (File ▸ Duplicate) creates a distinct show with a new `ShowID`, so the original and the
     /// copy can coexist in the library. Show-scoped IDs (episodes, sources, speakers…) are kept.
+    override func duplicate(_ sender: Any?) {
+        guard mixerTransactions.needsBarrier else { super.duplicate(sender); return }
+        Task { @MainActor in
+            do {
+                try await mixerTransactions.barrier {
+                    // This is the native commit-and-duplicate action, with editors suspended for capture.
+                    self.performDuplicateAction()
+                }
+            } catch { presentError(error) }
+        }
+    }
+
+    private func performDuplicateAction() { super.duplicate(nil) }
+
     override func duplicate() throws -> NSDocument {
-        let copy = try super.duplicate()
-        guard let show = copy as? ShowDocument else { return copy }
-        show.store.replaceLoadedModel(store.residentModel.duplicatedAsNewShow())
-        show.publication = nil
-        show.onDiskBase = nil
-        show.nativeSaveBaseURL = nil
+        guard !isViewingForEditing, saveStatus.state.allowsDuplicateOrSaveAs else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        guard !mixerTransactions.needsBarrier || mixerTransactions.isInsideBarrier else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSLocalizedFailureReasonErrorKey: "Audio Unit state must be captured before duplicating this show."
+            ])
+        }
+        // AppKit's default duplicate writes a temporary file without our verified-save snapshot.
+        let show = ShowDocument()
+        show.fileType = DocumentTypes.show
+        show.displayName = "\(showFileName) copy"
+        show.store.replacePublishedRevision(store.captureRevision().duplicatedAsNewShow())
         show.updateChangeCount(.changeDone)
+        NSDocumentController.shared.addDocument(show)
+        NSFileCoordinator.addFilePresenter(show)
+        show.makeWindowControllers()
+        show.showWindows()
         return show
     }
 }

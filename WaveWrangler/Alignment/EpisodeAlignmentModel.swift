@@ -2016,30 +2016,22 @@ final class EpisodeAlignmentModel {
                 startup.record(.composition, since: compositionStarted)
                 guard let extent = production.episodeFrames else { throw MixerFailure.invalidRecipe("the episode is empty") }
                 let timeline = production.composition.timeline
-                let rate = Double(AudioArrangement.frameRate)
-                let first = Double(extent.lowerBound) / rate
-                let end = Double(extent.upperBound) / rate
-                let start: Double
-                let last: Double
+                let frames: Range<Int64>
                 if let requested = requestedRange {
                     guard let lo = presentationTimeline.programTime(forDisplayTime: requested.lowerBound),
                           let hi = presentationTimeline.programTime(forDisplayTime: requested.upperBound) else {
                         throw ManualCutReviewFailure(reason: "The production selection includes review-only removed audio.")
                     }
-                    start = max(first, lo)
-                    last = min(end, hi)
+                    frames = try ProductionPlaybackBounds.frames(in: extent, start: lo, end: hi)
                 } else {
                     guard let position = presentationTimeline.programTime(forDisplayTime: waveformPlayheadSeconds) else {
                         throw ManualCutReviewFailure(reason: "Removed dialogue in Show cut is review-only. Hide the cut or choose a production position before playing the mix.")
                     }
-                    start = max(first, position >= end ? first : position)
-                    last = end
+                    frames = try ProductionPlaybackBounds.frames(in: extent, start: position)
                 }
-                let schedule = try AlignedAuditionSchedule(startSeconds: start, endSeconds: last)
-                let frames = schedule.firstFrame..<schedule.endFrame
                 let bounds = requestedRange == nil ? extent : frames
                 _ = try await mixer.prepare(programFrames: bounds, startup: startup, program: program,
-                                            startFrame: schedule.firstFrame)
+                                            startFrame: frames.lowerBound)
                 guard generation == auditionGeneration else { throw CancellationError() }
                 productionTimeline = timeline
                 let prepared = try mixer.makePlayback(output: audioPlayback, session: session)
@@ -2068,7 +2060,7 @@ final class EpisodeAlignmentModel {
                         catch { return }
                     }
                 }
-                try await prepared.play(output: audioPlayback, startFrame: schedule.firstFrame) { [weak self] in
+                try await prepared.play(output: audioPlayback, startFrame: frames.lowerBound) { [weak self] in
                     guard let self, generation == auditionGeneration else { return }
                     stopAudition()
                     let error = AlignmentTransportFailure.bufferDeadline
@@ -2078,6 +2070,7 @@ final class EpisodeAlignmentModel {
                 }
                 guard generation == auditionGeneration else { return }
                 stopPlayback(updatePlayhead: false)
+                let last = Double(frames.upperBound) / Double(AudioArrangement.frameRate)
                 productionPlayheadSeconds = last
                 waveformPlayheadSeconds = waveformTime(atProgramTime: last)
                 auditionPlayheadSeconds = waveformPlayheadSeconds

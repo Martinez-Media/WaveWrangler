@@ -18,8 +18,8 @@ struct MixerReviewRegressionTests {
             payload, revision: document.revision + 1, publicationID: UUID()).data
         let schema = try #require(EnvelopeHeaderInfo.peek(encoded)?.schemaVersion)
         try PersistenceEnvironment.recovery.writeEditCheckpoint(snapshot: encoded, base: RevisionFingerprint(of: disk),
-            schemaVersion: schema, for: document.documentKey)
-        try PersistenceEnvironment.recovery.setAsideEditCheckpoints(for: document.documentKey)
+            schemaVersion: schema, for: document.documentKey, scope: document.checkpointScope)
+        try PersistenceEnvironment.recovery.setAsideEditCheckpoints(for: document.documentKey, scope: document.checkpointScope)
         document.refreshEditCheckpointOffer()
         return try #require(document.status.editCheckpointOffer?.candidate?.url)
     }
@@ -51,7 +51,8 @@ struct MixerReviewRegressionTests {
         try await helper.save(f.document)
         #expect(f.document.verifiedModel == original)
         #expect(try Data(contentsOf: url) == bytes)
-        #expect(PersistenceEnvironment.recovery.offeredEditCheckpoints(for: f.document.documentKey).contains { $0.url == url })
+        let offers = PersistenceEnvironment.recovery.offeredEditCheckpoints(for: f.document.documentKey, scope: f.document.checkpointScope)
+        #expect(offers.contains { $0.url == url })
         presentation.requestCloseEditor()
         try await helper.wait { presentation.editorWindow == nil }
     }
